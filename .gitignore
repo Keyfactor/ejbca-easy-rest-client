@@ -1,4 +1,17 @@
-/.DS_Store
-.gradle
-.gradle/**
+# Build output (Gradle jar, copied dependencies in build/lib)
+/build/
+/out/
 /bin/
+*.class
+
+# Gradle caches
+.gradle/
+
+# OS files
+.DS_Store
+
+# IDE files
+.idea/
+.classpath
+.project
+.settings/
