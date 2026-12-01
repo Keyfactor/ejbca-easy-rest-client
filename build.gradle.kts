@@ -31,6 +31,14 @@ dependencies {
     api(libs.com.keyfactor.keyfactor.commons.cli)
     api(libs.com.keyfactor.x509.common.util)
     api(libs.com.fasterxml.jackson.core)
+
+    testImplementation(platform(libs.org.junit.junit.bom))
+    testImplementation(libs.org.junit.jupiter.junit.jupiter)
+    testRuntimeOnly(libs.org.junit.platform.junit.platform.launcher)
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 tasks.register<Copy>("copyDependencies") {
@@ -64,22 +72,6 @@ tasks.jar {
 }
 
 group = "com.keyfactor"
-version = "1.10.2"
+version = "2.0.0"
 description = "Easy REST Client for EJBCA"
 java.sourceCompatibility = JavaVersion.VERSION_17
-
-
-sourceSets {
-    main {
-        java {
-            setSrcDirs(listOf("src"))
-        }
-    }
-    test {
-        java {
-            setSrcDirs(listOf("src-test"))
-        }
-    }
-}
-
-

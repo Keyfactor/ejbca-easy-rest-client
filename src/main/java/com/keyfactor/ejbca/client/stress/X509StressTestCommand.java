@@ -45,7 +45,7 @@ import java.util.concurrent.ExecutionException;
 
 import javax.net.ssl.SSLContext;
 
-import com.keyfactor.ejbca.client.ErceCommandBase;
+import com.keyfactor.ejbca.client.ErceRestCommandBase;
 import com.keyfactor.util.Base64;
 import com.keyfactor.util.CertTools;
 import com.keyfactor.util.certificate.DnComponents;
@@ -91,7 +91,7 @@ import org.json.simple.parser.ParseException;
  * EJBCA.
  */
 
-public class X509StressTestCommand extends ErceCommandBase {
+public class X509StressTestCommand extends ErceRestCommandBase {
 
 	private static final Logger log = Logger.getLogger(X509StressTestCommand.class);
 
@@ -263,7 +263,7 @@ public class X509StressTestCommand extends ErceCommandBase {
 		final int progressInterval;
 		if (parameters.get(PROGRESS_INTERVAL_ARG) != null) {
 			try {
-				progressInterval = Integer.valueOf(parameters.get(PROGRESS_INTERVAL_ARG));
+				progressInterval = Integer.parseInt(parameters.get(PROGRESS_INTERVAL_ARG));
 			} catch (NumberFormatException e) {
 				log.error(PROGRESS_INTERVAL_ARG + " was not a numeric value");
 				return CommandResult.CLI_FAILURE;
@@ -304,7 +304,7 @@ public class X509StressTestCommand extends ErceCommandBase {
 		// Parse thread count (required for both modes)
 		final int numberOfThreads;
 		try {
-			numberOfThreads = Integer.valueOf(parameters.get(THREADS_ARG));
+			numberOfThreads = Integer.parseInt(parameters.get(THREADS_ARG));
 		} catch (NumberFormatException e) {
 			log.error(THREADS_ARG + " was not a numeric value");
 			return CommandResult.CLI_FAILURE;
@@ -356,7 +356,7 @@ public class X509StressTestCommand extends ErceCommandBase {
 		final int historyCount;
 		if(parameters.containsKey(HISTORY_ARG)) {
 			try {
-				historyCount = Integer.valueOf(parameters.get(HISTORY_ARG));
+				historyCount = Integer.parseInt(parameters.get(HISTORY_ARG));
 			} catch (NumberFormatException e) {
 				log.error(HISTORY_ARG + " was not a numeric value");
 				return CommandResult.CLI_FAILURE;
@@ -455,12 +455,11 @@ public class X509StressTestCommand extends ErceCommandBase {
 			}
 		}
 
-		final String restUrl = new StringBuilder().append("https://").append(getHostname()).append(COMMAND_URL)
-				.toString();
+		final String restUrl = "https://" + getHostname() + COMMAND_URL;
 
 		final int requestPerThread;
 		try {
-			requestPerThread = Integer.valueOf(parameters.get(CERTS_PER_THREAD_ARG));
+			requestPerThread = Integer.parseInt(parameters.get(CERTS_PER_THREAD_ARG));
 		} catch (NumberFormatException e) {
 			log.error(CERTS_PER_THREAD_ARG + " was not a numeric value");
 			return CommandResult.CLI_FAILURE;
@@ -506,7 +505,7 @@ public class X509StressTestCommand extends ErceCommandBase {
 		stopProgressTracking = false;
 
 		// Start progress tracking thread if enabled
-		Thread progressThread = null;
+		Thread progressThread;
 		if (progressInterval > 0) {
 			progressThread = new Thread(() -> {
 				long lastAttempts = 0;
@@ -527,13 +526,13 @@ public class X509StressTestCommand extends ErceCommandBase {
 						double certsPerSec = intervalSeconds > 0 ? intervalAttempts / intervalSeconds : 0;
 
 						if (revokeAfterIssuance) {
-							System.out.println(String.format("Progress: %d/%d certs (%d successful, %d failed), %d revoked (%d successful, %d failed) - %.2f certs/s",
+							System.out.printf("Progress: %d/%d certs (%d successful, %d failed), %d revoked (%d successful, %d failed) - %.2f certs/s%n",
 									currentAttempts, expectedTotalCerts, totalSuccessfulIssuances, totalFailedIssuances,
 									totalSuccessfulRevocations + totalFailedRevocations, totalSuccessfulRevocations, totalFailedRevocations,
-									certsPerSec));
+									certsPerSec);
 						} else {
-							System.out.println(String.format("Progress: %d/%d certs (%d successful, %d failed) - %.2f certs/s",
-									currentAttempts, expectedTotalCerts, totalSuccessfulIssuances, totalFailedIssuances, certsPerSec));
+							System.out.printf("Progress: %d/%d certs (%d successful, %d failed) - %.2f certs/s%n",
+									currentAttempts, expectedTotalCerts, totalSuccessfulIssuances, totalFailedIssuances, certsPerSec);
 						}
 
 						lastAttempts = currentAttempts;
@@ -691,8 +690,8 @@ public class X509StressTestCommand extends ErceCommandBase {
 		}
 
 		final int certsPerEntityFinal = 1 + historyCount;
-		long totalCerts = numberOfThreads * requestPerThread * certsPerEntityFinal;
-		long totalEntities = numberOfThreads * requestPerThread;
+		long totalCerts = (long) numberOfThreads * requestPerThread * certsPerEntityFinal;
+		long totalEntities = (long) numberOfThreads * requestPerThread;
 		long successfulIssuances = totalCerts - issuanceResults.size();
 		long duration = endTime - startTime;
 		double executionTime =  duration / 1000.0;
@@ -743,27 +742,23 @@ public class X509StressTestCommand extends ErceCommandBase {
 
 	@Override
 	public String getFullHelpText() {
-		StringBuilder sb = new StringBuilder();
-		sb.append(getCommandDescription() + "\n\n");
-		sb.append(
-				"This command will spin up an n number of threads, which will submit an x number of pre-generated CSRs each against the given CA.\n");
-		sb.append("By default, keys generated for each CSR will use ECDSA with the secp256r1 curve.\n");
-		sb.append("You can configure the key algorithm using " + KEYALG_ARG + " (RSA, ECDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87) ");
-		sb.append("and key specification using " + KEYSPEC_ARG + " (RSA key size or EC curve name).\n\n");
-		sb.append("KEY REUSE FOR LARGE-SCALE TESTING:\n");
-		sb.append("For large-scale stress tests (e.g., 10 million issuances), key generation can be a bottleneck.\n");
-		sb.append("Use " + SAVEKEYS_ARG + " <directory> to save generated private keys to PEM files during the first run.\n");
-		sb.append("Use " + LOADKEYS_ARG + " <directory> to load pre-generated keys in subsequent runs, significantly reducing preparation time.\n");
-		sb.append("Keys are named key_<algorithm>_<keyspec>_<threadId>_<keyIndex>.pem (e.g., key_ecdsa_secp256r1_0_0.pem, key_rsa_2048_0_0.pem, key_ml-dsa-44_0_0.pem).\n\n");
-		sb.append(
-				"To allow for easy cleaning of the database afterwards, all end entities will have their usernames prefixed with "
-						+ STRESS_TEST_PREFIX_DEFAULT + " by default.\n");
-		sb.append("You can then clean the database using the following SQL commands: \n");
-		sb.append("    " + "DELETE FROM CertificateData WHERE username LIKE '" + STRESS_TEST_PREFIX_DEFAULT + "%';\n");
-		sb.append("    " + "DELETE FROM UserData WHERE username LIKE '" + STRESS_TEST_PREFIX_DEFAULT + "%';\n");
-		sb.append("Note that audit logs should not be cleaned during this process.\n\n");
-		sb.append("DO NOT use this command in a production database.\n");
-		return sb.toString();
+        return getCommandDescription() + "\n\n" +
+                "This command will spin up an n number of threads, which will submit an x number of pre-generated CSRs each against the given CA.\n" +
+                "By default, keys generated for each CSR will use ECDSA with the secp256r1 curve.\n" +
+                "You can configure the key algorithm using " + KEYALG_ARG + " (RSA, ECDSA, ML-DSA-44, ML-DSA-65, ML-DSA-87) " +
+                "and key specification using " + KEYSPEC_ARG + " (RSA key size or EC curve name).\n\n" +
+                "KEY REUSE FOR LARGE-SCALE TESTING:\n" +
+                "For large-scale stress tests (e.g., 10 million issuances), key generation can be a bottleneck.\n" +
+                "Use " + SAVEKEYS_ARG + " <directory> to save generated private keys to PEM files during the first run.\n" +
+                "Use " + LOADKEYS_ARG + " <directory> to load pre-generated keys in subsequent runs, significantly reducing preparation time.\n" +
+                "Keys are named key_<algorithm>_<keyspec>_<threadId>_<keyIndex>.pem (e.g., key_ecdsa_secp256r1_0_0.pem, key_rsa_2048_0_0.pem, key_ml-dsa-44_0_0.pem).\n\n" +
+                "To allow for easy cleaning of the database afterwards, all end entities will have their usernames prefixed with "
+                + STRESS_TEST_PREFIX_DEFAULT + " by default.\n" +
+                "You can then clean the database using the following SQL commands: \n" +
+                "    " + "DELETE FROM CertificateData WHERE username LIKE '" + STRESS_TEST_PREFIX_DEFAULT + "%';\n" +
+                "    " + "DELETE FROM UserData WHERE username LIKE '" + STRESS_TEST_PREFIX_DEFAULT + "%';\n" +
+                "Note that audit logs should not be cleaned during this process.\n\n" +
+                "DO NOT use this command in a production database.\n";
 	}
 
 	@Override
@@ -809,7 +804,7 @@ public class X509StressTestCommand extends ErceCommandBase {
 		int counter = 0;
 		KeyPair keyPair = null;
 		try {
-			int payloadIndex = 0;
+			int payloadIndex;
 			for (int i = 0; i < numberOfThreads; ++i) {
 				payloadIndex = 0;
 				for (int j = 0; j < requestPerThread; ++j) {
@@ -1399,7 +1394,7 @@ public class X509StressTestCommand extends ErceCommandBase {
 		stopProgressTracking = false;
 
 		// Start progress tracking thread if enabled
-		Thread progressThread = null;
+		Thread progressThread;
 		if (progressInterval > 0) {
 			progressThread = new Thread(() -> {
 				long lastRevoked = 0;
@@ -1419,8 +1414,8 @@ public class X509StressTestCommand extends ErceCommandBase {
 						double intervalSeconds = (currentTime - lastTime) / 1000.0;
 						double certsPerSec = intervalSeconds > 0 ? intervalRevoked / intervalSeconds : 0;
 
-						System.out.println(String.format("Progress: %d/%d certs revoked (%d successful, %d failed) - %.2f certs/s",
-								currentRevoked, expectedTotalRevocations, totalSuccessfulRevocations, totalFailedRevocations, certsPerSec));
+						System.out.printf("Progress: %d/%d certs revoked (%d successful, %d failed) - %.2f certs/s%n",
+								currentRevoked, expectedTotalRevocations, totalSuccessfulRevocations, totalFailedRevocations, certsPerSec);
 
 						lastRevoked = currentRevoked;
 						lastTime = currentTime;

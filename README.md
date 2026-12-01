@@ -22,8 +22,30 @@ java -jar build/erce-x.y.x.jar --help
 An example command can looks like:
 
 ```
-java -jar build/erce-1.0.0.jar enroll genkeys --authkeystore /opt/ejbca/p12/superadmin.p12 --authkeystorepass ****  --endentityprofile "Server" --certificateprofile "Server" --ca ServerCA --subjectaltname "dnsName=test-erces-01.test"  --hostname localhost --destination ./certs --subjectdn "C=SE,O=Keyfactor Community,CN=test-erces-01.test" --username test-erces-01.test -p --keyalg EC --keyspec P-256 --verbose
+java -jar build/erce-2.0.0.jar enroll genkeys --authkeystore /opt/ejbca/p12/superadmin.p12 --authkeystorepass **** --trust-authkeystore-chain --endentityprofile "Server" --certificateprofile "Server" --ca ServerCA --subjectaltname "dnsName=test-erces-01.test"  --hostname localhost --destination ./certs --subjectdn "C=SE,O=Keyfactor Community,CN=test-erces-01.test" --username test-erces-01.test -p --keyalg EC --keyspec P-256 --verbose
 ```
+
+### TLS verification
+
+Erce verifies the EJBCA server's TLS certificate, and the hostname given with `--hostname` must match a name in that certificate. These options decide which CAs are trusted to issue the server certificate:
+
+| Option | Trusted CAs |
+|---|---|
+| *(none)* | The JVM's default trust store (`cacerts`, or the file set with `-Djavax.net.ssl.trustStore`) |
+| `--truststore <file>` | The CA certificates in the file: PKCS#12, JKS, or a PEM file with one or more certificates. Add `--truststorepass <password>` (or `--truststorepass file:<path>`) if the file needs a password |
+| `--trust-authkeystore-chain` | The CA certificates in the `--authkeystore` file. For an admin keystore downloaded from EJBCA this is usually the ManagementCA, which often also issues the server certificate |
+
+`--truststore` and `--trust-authkeystore-chain` can be used together. Then the CAs from both are trusted.
+
+Many EJBCA servers use a certificate from a private CA such as the ManagementCA. Such a CA is not in the JVM's default trust store, so with no option the connection fails. To fix it, use `--trust-authkeystore-chain`, or export the CA certificate in PEM format (it can be downloaded from *CA Functions* in the EJBCA admin UI) and pass it with `--truststore`:
+
+```
+java -jar build/erce-2.0.0.jar status --authkeystore /path/to/admin.p12 --authkeystorepass **** --truststore /path/to/ManagementCA.pem --hostname ejbca.example.com:8443
+```
+
+`--insecure` turns off verification of the server's certificate chain: any certificate is accepted (the hostname is still checked). Anyone on the network path can then read and change everything Erce sends and receives. Use it only for testing. A warning is printed on every run, and `--insecure` can't be combined with the other options.
+
+> **Changed in 2.0.0:** earlier versions accepted any server certificate. Scripts against a server whose certificate is not in the JVM trust store need one of the options above.
 
 ## Supported Endpoints
 - /v1/ca_management
@@ -52,6 +74,7 @@ The X509 stress test command performs multi-threaded certificate issuance testin
 java -jar build/erce-1.9.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
+  --truststore /path/to/ManagementCA.pem \
   --hostname ejbca.example.com:8443 \
   --ca "MyCA" \
   --certificateprofile "ENDUSER" \
@@ -67,6 +90,7 @@ java -jar build/erce-1.9.0.jar stress \
 java -jar build/erce-1.9.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
+  --truststore /path/to/ManagementCA.pem \
   --hostname ejbca.example.com:8443 \
   --ca "MyCA" \
   --certificateprofile "ENDUSER" \
@@ -82,6 +106,7 @@ java -jar build/erce-1.9.0.jar stress \
 java -jar build/erce-1.9.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
+  --truststore /path/to/ManagementCA.pem \
   --hostname ejbca.example.com:8443 \
   --ca "MyCA" \
   --certificateprofile "ENDUSER" \
@@ -96,6 +121,7 @@ java -jar build/erce-1.9.0.jar stress \
 java -jar build/erce-1.9.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
+  --truststore /path/to/ManagementCA.pem \
   --hostname ejbca.example.com:8443 \
   --ca "MyCA" \
   --certificateprofile "ENDUSER" \
@@ -111,6 +137,7 @@ java -jar build/erce-1.9.0.jar stress \
 java -jar build/erce-1.9.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
+  --truststore /path/to/ManagementCA.pem \
   --hostname ejbca.example.com:8443 \
   --revokefile issued_certs.txt \
   --threads 10
@@ -121,6 +148,7 @@ java -jar build/erce-1.9.0.jar stress \
 java -jar build/erce-1.9.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
+  --truststore /path/to/ManagementCA.pem \
   --hostname ejbca.example.com:8443 \
   --ca "MyCA" \
   --certificateprofile "ENDUSER" \
@@ -217,6 +245,7 @@ java -jar build/erce-1.9.0.jar ocspstress \
 java -jar build/erce-1.9.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
+  --truststore /path/to/ManagementCA.pem \
   --hostname ejbca.example.com:8443 \
   --ca "MyCA" \
   --certificateprofile "ENDUSER" \

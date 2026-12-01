@@ -62,13 +62,14 @@ import org.json.simple.parser.JSONParser;
 import org.json.simple.parser.ParseException;
 
 import com.keyfactor.ejbca.client.ErceCommandBase;
+import com.keyfactor.ejbca.client.ErceRestCommandBase;
 import com.keyfactor.util.Base64;
 import com.keyfactor.util.CertTools;
 import com.keyfactor.util.certificate.DnComponents;
 import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
 
 
-public abstract class EnrollCommandBase extends ErceCommandBase {
+public abstract class EnrollCommandBase extends ErceRestCommandBase {
 
 	private static final Logger log = Logger.getLogger(ErceCommandBase.class);
 	
@@ -144,7 +145,7 @@ public abstract class EnrollCommandBase extends ErceCommandBase {
 						// password should never end with a space
 						password = password.trim();
 					}
-					if ((password == null) || (password.length() == 0)) {
+					if ((password == null) || (password.isEmpty())) {
 						getLogger().error("File '" + fileName + "' does not contain any lines.");
 						return CommandResult.CLI_FAILURE;
 					}
@@ -196,8 +197,7 @@ public abstract class EnrollCommandBase extends ErceCommandBase {
 			param.writeJSONString(out);
 			final String payload = out.toString();
 
-			final String restUrl = new StringBuilder().append("https://").append(getHostname()).append(COMMAND_URL)
-					.toString();
+			final String restUrl = "https://" + getHostname() + COMMAND_URL;
 			final HttpPost request = new HttpPost(restUrl);
 			request.setEntity(new StringEntity(payload));
 			// connect to EJBCA and send the CSR and get an issued certificate back
@@ -294,7 +294,7 @@ public abstract class EnrollCommandBase extends ErceCommandBase {
 		}
 		
 		List<String> sigAlgs = AlgorithmTools.getSignatureAlgorithms(publicKey);
-		if (sigAlgs.size() == 0) {
+		if (sigAlgs.isEmpty()) {
 			log.error("Unable to generate CSR, no signature algorithms available for public key of type: " + publicKey.getClass().getName());
 			return null;
 		}

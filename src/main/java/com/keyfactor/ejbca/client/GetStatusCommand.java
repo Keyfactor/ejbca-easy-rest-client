@@ -35,7 +35,7 @@ import org.json.simple.parser.ParseException;
  * A CLI command for retrieving the status o the EJBCA REST API.
  *
  */
-public class GetStatusCommand extends ErceCommandBase {
+public class GetStatusCommand extends ErceRestCommandBase {
 
 
 	private static final String COMMAND_URL= "/ejbca/ejbca-rest-api/v2/certificate/status";
@@ -45,7 +45,7 @@ public class GetStatusCommand extends ErceCommandBase {
 
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {	
-		final String restUrl = new StringBuilder().append("https://").append(getHostname()).append(COMMAND_URL).toString();
+		final String restUrl = "https://" + getHostname() + COMMAND_URL;
 		try {
 			// Construct the parameter payload
 			JSONObject param = new JSONObject();
