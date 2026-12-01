@@ -32,9 +32,10 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.keyfactor.ejbca.client.JsonUtil;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -99,24 +100,24 @@ public class ConfigDumpExportCommand extends ConfigDumpCommandBase {
 				.append(COMMAND_URL);
 		
 		if(parameters.containsKey(IGNORE_ERRORS_ARG)) {
-			stringBuilder = stringBuilder.append("?ignoreerrors=true");
+			stringBuilder.append("?ignoreerrors=true");
 		} else {
-			stringBuilder = stringBuilder.append("?ignoreerrors=false");
+			stringBuilder.append("?ignoreerrors=false");
 		}
 		if(parameters.containsKey(DEFAULTS_ARG)) {
-			stringBuilder = stringBuilder.append("&defaults=true");
-		} else {
-			stringBuilder = stringBuilder.append("&defaults=false");
-		}
+            stringBuilder.append("&defaults=true");
+        } else {
+            stringBuilder.append("&defaults=false");
+        }
 		if(parameters.containsKey(EXTERNAL_CAS_ARG)) {
-			stringBuilder = stringBuilder.append("&externalcas=true");
+			stringBuilder.append("&externalcas=true");
 		} else {
-			stringBuilder = stringBuilder.append("&externalcas=false");
+			 stringBuilder.append("&externalcas=false");
 		}		
 		if(parameters.containsKey(EXPORT_CAS_FOR_PEER_IMPORT_ARG)) {
-			stringBuilder = stringBuilder.append("&exportCasForPeerImport=true");
+			stringBuilder.append("&exportCasForPeerImport=true");
 		} else {
-			stringBuilder = stringBuilder.append("&exportCasForPeerImport=false");
+			 stringBuilder.append("&exportCasForPeerImport=false");
 		}		
 		if(parameters.containsKey(INCLUDE_ARG)) {
 			stringBuilder.append("&include=").append(parameters.get(INCLUDE_ARG));
@@ -139,11 +140,10 @@ public class ConfigDumpExportCommand extends ConfigDumpCommandBase {
 					break;
 				case 200:
 				case 201:
-					final JSONParser jsonParser = new JSONParser();
-					final JSONObject returnObject = (JSONObject) jsonParser.parse(responseString);		
-					System.err.println(returnObject.toJSONString());
-					for(Object key : returnObject.keySet()) {
-						writeDumpDirectory((JSONObject) returnObject.get((String) key), destination, (String) key);
+					final JsonObject returnObject = JsonUtil.parseObject(responseString);
+					System.err.println(returnObject.toString());
+					for (final String key : returnObject.keySet()) {
+						writeDumpDirectory(returnObject.getAsJsonObject(key), destination, key);
 					}
 					break;
 				default:
@@ -151,7 +151,7 @@ public class ConfigDumpExportCommand extends ConfigDumpCommandBase {
 					break;
 				}
 			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-					| KeyStoreException | ParseException e) {
+					| KeyStoreException | JsonParseException e) {
 				log.error("Could not perform request: " + e.getMessage());
 				return CommandResult.FUNCTIONAL_FAILURE;
 			} 
@@ -181,7 +181,7 @@ public class ConfigDumpExportCommand extends ConfigDumpCommandBase {
 		return log;
 	}
 	
-	private void writeDumpDirectory(final JSONObject jsonObject, final File baseDirectory, final String directoryName) throws IOException {	
+	private void writeDumpDirectory(final JsonObject jsonObject, final File baseDirectory, final String directoryName) throws IOException {	
 		if(!jsonObject.isEmpty()) {
 			File dumpDirectory = new File(baseDirectory, directoryName);
 			if(!dumpDirectory.exists() && !dumpDirectory.mkdir()) {
@@ -189,12 +189,13 @@ public class ConfigDumpExportCommand extends ConfigDumpCommandBase {
 				getLogger().error(msg);
 				throw new IOException();
 			} else {
-				for (Object key : jsonObject.keySet()) {
+				for (final String key : jsonObject.keySet()) {
 					File export = new File(dumpDirectory, key + ".yaml");
-					JSONObject dumpFile = (JSONObject) jsonObject.get(key);
+					final JsonElement dumpFile = jsonObject.get(key);
 					ObjectMapper mapper = new ObjectMapper();
 					try (PrintWriter out = new PrintWriter(export)) {
-					    out.println(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(dumpFile));
+					    // Pretty-print with Jackson, as before the move to Gson, so the file format stays the same
+					    out.println(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(mapper.readTree(dumpFile.toString())));
 					}
 				}
 			}

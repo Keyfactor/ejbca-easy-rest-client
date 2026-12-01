@@ -14,12 +14,14 @@ package com.keyfactor.ejbca.client;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.UnrecoverableKeyException;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.http.client.methods.CloseableHttpResponse;
@@ -27,9 +29,6 @@ import org.apache.http.client.methods.HttpGet;
 import org.apache.log4j.Logger;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
 
 /**
  * A CLI command for retrieving the status o the EJBCA REST API.
@@ -47,10 +46,6 @@ public class GetStatusCommand extends ErceRestCommandBase {
 	protected CommandResult execute(ParameterContainer parameters) {	
 		final String restUrl = "https://" + getHostname() + COMMAND_URL;
 		try {
-			// Construct the parameter payload
-			JSONObject param = new JSONObject();
-			final StringWriter out = new StringWriter();
-			param.writeJSONString(out);
 			final HttpGet request = new HttpGet(restUrl);
 			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
 				final InputStream entityContent = response.getEntity().getContent();
@@ -61,11 +56,10 @@ public class GetStatusCommand extends ErceRestCommandBase {
 					break;
 				case 200:
 				case 201:
-					final JSONParser jsonParser = new JSONParser();
-					final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(responseString);
-					final String status = (String) actualJsonObject.get("status");
-					final String version = (String) actualJsonObject.get("version");
-					final String revision = (String) actualJsonObject.get("revision");
+					final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
+					final String status = JsonUtil.getString(actualJsonObject, "status");
+					final String version = JsonUtil.getString(actualJsonObject, "version");
+					final String revision = JsonUtil.getString(actualJsonObject, "revision");
 					log.info("Current Status of this instance of EJBCA is: " + status);
 					log.info("Current REST API Version: " + version);
 					log.info("Current version of EJBCA is: " + revision);					
@@ -75,7 +69,7 @@ public class GetStatusCommand extends ErceRestCommandBase {
 					break;
 				}
 			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-					| KeyStoreException | ParseException e) {
+					| KeyStoreException | JsonParseException e) {
 				log.error("Could not perform request: " + e.getMessage());
 				return CommandResult.FUNCTIONAL_FAILURE;
 			}

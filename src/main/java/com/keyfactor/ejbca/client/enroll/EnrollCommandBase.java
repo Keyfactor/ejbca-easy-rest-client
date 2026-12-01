@@ -57,12 +57,12 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 
 import com.keyfactor.ejbca.client.ErceCommandBase;
 import com.keyfactor.ejbca.client.ErceRestCommandBase;
+import com.keyfactor.ejbca.client.JsonUtil;
 import com.keyfactor.util.Base64;
 import com.keyfactor.util.CertTools;
 import com.keyfactor.util.certificate.DnComponents;
@@ -120,7 +120,6 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 				ParameterMode.ARGUMENT, "Destination directory. Optional, pwd will be used if left out."));
 	}
 
-	@SuppressWarnings("unchecked")
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
 		final String subjectAltName = parameters.get(SAN_ARG);
@@ -185,17 +184,15 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 			pm.writeObject(pkcs10);
 			pm.close();
 			final String p10pem = pemout.toString();
-			JSONObject param = new JSONObject();
-			param.put("certificate_request", p10pem);
-			param.put("certificate_profile_name", certificateProfileName);
-			param.put("end_entity_profile_name", endEntityProfileName);
-			param.put("certificate_authority_name", caName);
-			param.put("username", username);
-			param.put("password", password);
-			param.put("include_chain", "false");
-			final StringWriter out = new StringWriter();
-			param.writeJSONString(out);
-			final String payload = out.toString();
+			final JsonObject param = new JsonObject();
+			param.addProperty("certificate_request", p10pem);
+			param.addProperty("certificate_profile_name", certificateProfileName);
+			param.addProperty("end_entity_profile_name", endEntityProfileName);
+			param.addProperty("certificate_authority_name", caName);
+			param.addProperty("username", username);
+			param.addProperty("password", password);
+			param.addProperty("include_chain", "false");
+			final String payload = param.toString();
 
 			final String restUrl = "https://" + getHostname() + COMMAND_URL;
 			final HttpPost request = new HttpPost(restUrl);
@@ -212,9 +209,8 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 				case 200:
 				case 201:
 					getLogger().info("End entity with username " + username + " has succesfully been enrolled.");
-					final JSONParser jsonParser = new JSONParser();
-					final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(responseString);
-					final String base64cert = (String) actualJsonObject.get("certificate");
+					final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
+					final String base64cert = JsonUtil.getString(actualJsonObject, "certificate");
 					byte[] certBytes = Base64.decode(base64cert.getBytes());
 					certificate = CertTools.getCertfromByteArray(certBytes, X509Certificate.class);
 					File certificateFile = new File(destination, username + ".pem");
@@ -238,7 +234,7 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 				return CommandResult.SUCCESS;
 
 			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException | KeyStoreException
-					| ParseException | CertificateParsingException e) {
+					| JsonParseException | CertificateParsingException e) {
 				getLogger().error("Could not perform request: " + e.getMessage());
 				return CommandResult.FUNCTIONAL_FAILURE;
 			}

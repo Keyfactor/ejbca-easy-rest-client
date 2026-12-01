@@ -39,4 +39,4 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) for commit mess
 
 When a PR contains several commit types, apply the highest-precedence one (major > minor > patch). Before bumping, check the current version in `build.gradle.kts` and on `main` (`git fetch && git show origin/main:build.gradle.kts | grep '^version'`) so a concurrent merge does not cause a duplicate or skipped version. Mention the bump in your summary. Do not commit unless explicitly asked.
 
-The version strings in the `README.md` usage examples are illustrative; do not chase them on each bump.
+On every version bump, also update the jar version in all `README.md` usage examples (`erce-<version>.jar`) to the new version, in the same PR. Leave other version numbers in the README alone, such as "Changed in X.Y.Z" notes and the supported EJBCA version.

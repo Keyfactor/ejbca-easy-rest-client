@@ -30,9 +30,9 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.keyfactor.ejbca.client.JsonUtil;
 
 import com.keyfactor.ejbca.client.ca.management.ActivateCaCommand;
 
@@ -56,8 +56,7 @@ public class CountCertificatesCommand extends CertificateCommandBase {
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
 		boolean onlyActive = parameters.containsKey(ACTIVE_ARG);
-		final String restUrl = new StringBuilder().append("https://").append(getHostname()).append(COMMAND_URL).append((onlyActive ? "?isActive=true" : "?isActive=false"))
-				.toString();		
+		final String restUrl = "https://" + getHostname() + COMMAND_URL + (onlyActive ? "?isActive=true" : "?isActive=false");
 		final HttpGet request = new HttpGet(restUrl);
 		try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
 			final InputStream entityContent = response.getEntity().getContent();
@@ -68,9 +67,8 @@ public class CountCertificatesCommand extends CertificateCommandBase {
 				break;
 			case 200:
 			case 201:
-				final JSONParser jsonParser = new JSONParser();			
-				final JSONObject jsonObject = (JSONObject) jsonParser.parse(responseString);
-				final Long count = (Long) jsonObject.get("count");
+				final JsonObject jsonObject = JsonUtil.parseObject(responseString);
+				final Long count = JsonUtil.getLong(jsonObject, "count");
 				log.info("Current database contains " + count + (onlyActive ? " active" : "") + " certificates.");
 				break;
 			default:
@@ -78,7 +76,7 @@ public class CountCertificatesCommand extends CertificateCommandBase {
 				break;
 			}
 		} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-				| KeyStoreException | ParseException e) {
+				| KeyStoreException | JsonParseException e) {
 			log.error("Could not perform request: " + e.getMessage());
 			return CommandResult.FUNCTIONAL_FAILURE;
 		} catch (IOException e) {
@@ -95,9 +93,7 @@ public class CountCertificatesCommand extends CertificateCommandBase {
 
 	@Override
 	public String getFullHelpText() {
-		StringBuilder stringBuilder = new StringBuilder(getCommandDescription() + "\n\n");
-		stringBuilder.append("Can be restricted to showing only active certificates with the --onlyActive flag");
-		return stringBuilder.toString();
+        return getCommandDescription() + "\n\n" + "Can be restricted to showing only active certificates with the --onlyActive flag";
 	}
 
 	@Override

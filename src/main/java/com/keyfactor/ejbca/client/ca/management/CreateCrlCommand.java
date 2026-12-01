@@ -31,9 +31,9 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.keyfactor.ejbca.client.JsonUtil;
 
 public class CreateCrlCommand extends CaCommandBase {
 
@@ -55,9 +55,8 @@ public class CreateCrlCommand extends CaCommandBase {
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
 		final String subjectDn = parameters.get(ISSUER_DN_ARG);
-		String restUrl = new StringBuilder().append("https://").append(getHostname())
-				.append(COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX)
-				.toString();
+		String restUrl = "https://" + getHostname() +
+                COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX;
 		final boolean delta = parameters.containsKey(DELTA_ARG);
 		restUrl += "?deltacrl=" + delta;
 
@@ -73,13 +72,12 @@ public class CreateCrlCommand extends CaCommandBase {
 					break;
 				case 200:
 				case 201:
-					final JSONParser jsonParser = new JSONParser();
-					final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(responseString);				
-					final Boolean success = (Boolean) actualJsonObject.get("all_success");
+					final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
+					final Boolean success = JsonUtil.getBoolean(actualJsonObject, "all_success");
 					if (success) {
-						final String issuerDn = (String) actualJsonObject.get("issuer_dn");
-						final Long latestCrlVersion = (Long) actualJsonObject.get("latest_crl_version");
-						final Long latestDeltaCrlVersion = (Long) actualJsonObject.get("latest_delta_crl_version");
+						final String issuerDn = JsonUtil.getString(actualJsonObject, "issuer_dn");
+						final Long latestCrlVersion = JsonUtil.getLong(actualJsonObject, "latest_crl_version");
+						final Long latestDeltaCrlVersion = JsonUtil.getLong(actualJsonObject, "latest_delta_crl_version");
 						log.info("Updated CRL for CA with Subject DN '" + issuerDn + "'");
 						log.info("Latest CRL Version: " + latestCrlVersion);
 						if (latestDeltaCrlVersion > 0) {
@@ -95,7 +93,7 @@ public class CreateCrlCommand extends CaCommandBase {
 					break;
 				}
 			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException | KeyStoreException
-					| ParseException e) {
+					| JsonParseException e) {
 				log.error("Could not perform request: " + e.getMessage());
 				return CommandResult.FUNCTIONAL_FAILURE;
 			}

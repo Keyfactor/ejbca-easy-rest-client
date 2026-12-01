@@ -15,7 +15,6 @@ package com.keyfactor.ejbca.client;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
@@ -39,7 +38,7 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
+import com.google.gson.JsonObject;
 
 import com.keyfactor.util.CertTools;
 
@@ -137,10 +136,7 @@ public class RevokeCommand extends ErceRestCommandBase {
 		final String payload;
 		try {
 			// Construct the parameter payload
-			JSONObject param = new JSONObject();
-			final StringWriter out = new StringWriter();
-			param.writeJSONString(out);
-			payload = out.toString();
+			payload = new JsonObject().toString();
 			final HttpPut request = new HttpPut(restUrl);
 			request.setEntity(new StringEntity(payload));
 			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
