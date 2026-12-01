@@ -19,6 +19,7 @@ org-bouncycastle-bcutil-jdk18on = "1.86"
 org-codehaus-mojo-exec-maven-plugin = "3.5.0"
 org-jboss-resteasy-resteasy-client = "6.2.11.Final"
 com-fasterxml-jackson-core-jackson-databind = "2.19.0"
+org-junit-junit-bom = "5.14.1"
 
 [libraries]
 com-googlecode-json-simple-json-simple = { module = "com.googlecode.json-simple:json-simple", version.ref = "com-googlecode-json-simple-json-simple" }
@@ -38,3 +39,6 @@ org-bouncycastle-bcutil-jdk18on = { module = "org.bouncycastle:bcutil-jdk18on", 
 org-codehaus-mojo-exec-maven-plugin = { module = "org.codehaus.mojo:exec-maven-plugin", version.ref = "org-codehaus-mojo-exec-maven-plugin" }
 org-jboss-resteasy-resteasy-client = { module = "org.jboss.resteasy:resteasy-client", version.ref = "org-jboss-resteasy-resteasy-client" }
 com-fasterxml-jackson-core = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "com-fasterxml-jackson-core-jackson-databind" }
+org-junit-junit-bom = { module = "org.junit:junit-bom", version.ref = "org-junit-junit-bom" }
+org-junit-jupiter-junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+org-junit-platform-junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

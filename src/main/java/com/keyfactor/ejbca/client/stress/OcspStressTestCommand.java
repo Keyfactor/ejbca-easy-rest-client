@@ -83,9 +83,9 @@ import com.keyfactor.util.CertTools;
 /**
  * A CLI command for performing OCSP stress testing.
  * Sends multi-threaded OCSP requests to test OCSP responder performance.
- *
- * NOTE: This command overrides the base class to make --authkeystore and --hostname optional
- * since OCSP stress testing can work against HTTP endpoints without authentication.
+ * NOTE: This command extends ErceCommandBase rather than ErceRestCommandBase, so it does not take the REST options
+ * (--authkeystore, --hostname or the server TLS options), since OCSP stress testing can work against HTTP endpoints
+ * without authentication.
  */
 public class OcspStressTestCommand extends ErceCommandBase {
 
@@ -131,13 +131,14 @@ public class OcspStressTestCommand extends ErceCommandBase {
                 StandaloneMode.FORBID, ParameterMode.ARGUMENT, "Milliseconds to wait between requests per thread"));
         registerParameter(new Parameter(REQ_TYPE_ARG, "Request type", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
                 ParameterMode.ARGUMENT,
-                "OCSP request method. Options:\n" +
-                "  POST (default) - Standard OCSP POST request with Content-Type: application/ocsp-request\n" +
-                "  GET - OCSP GET request with Base64-encoded request in URL path\n" +
-                "Default: POST\n" +
-                "Note: RFC 6960 Section A.1 recommends that GET requests longer than 255 bytes\n" +
-                "after encoding SHOULD use POST instead. Signed OCSP requests are typically much\n" +
-                "larger than unsigned requests and may exceed this limit."));
+                """
+                        OCSP request method. Options:
+                          POST (default) - Standard OCSP POST request with Content-Type: application/ocsp-request
+                          GET - OCSP GET request with Base64-encoded request in URL path
+                        Default: POST
+                        Note: RFC 6960 Section A.1 recommends that GET requests longer than 255 bytes
+                        after encoding SHOULD use POST instead. Signed OCSP requests are typically much
+                        larger than unsigned requests and may exceed this limit."""));
         registerParameter(new Parameter(NONCE_LEN_ARG, "Nonce length", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
                 ParameterMode.ARGUMENT, "Nonce length in bytes. Default: 32. Set to 0 to disable nonce"));
         registerParameter(new Parameter(DURATION_ARG, "Duration (seconds)", MandatoryMode.OPTIONAL,
@@ -165,7 +166,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
      * Inner class to hold certificate information
      */
     private static class CertificateInfo {
-        private String serialNumber;
+        private final String serialNumber;
 
         CertificateInfo(String serialNumber) {
             this.serialNumber = serialNumber;
@@ -332,18 +333,18 @@ public class OcspStressTestCommand extends ErceCommandBase {
             log.error("Failed to load CA certificate from file: " + caCertFile);
             return CommandResult.CLI_FAILURE;
         }
-        log.info("Loaded CA certificate: " + caCert.getSubjectX500Principal().getName().toString());
+        log.info("Loaded CA certificate: " + caCert.getSubjectX500Principal().getName());
 
         // Load signing credentials if provided
         final PrivateKey signingKey;
         final X509Certificate[] signingCertChain;
-        if (ocspAuthStore != null && ocspAuthPasswd != null) {
+        if (ocspAuthStore != null) {
             try {
                 Object[] credentials = loadSigningCredentials(ocspAuthStore, ocspAuthPasswd);
                 signingKey = (PrivateKey) credentials[0];
                 signingCertChain = (X509Certificate[]) credentials[1];
                 log.info("Loaded OCSP request signing credentials from: " + ocspAuthStore);
-                log.info("Signing certificate: " + signingCertChain[0].getSubjectX500Principal().getName().toString());
+                log.info("Signing certificate: " + signingCertChain[0].getSubjectX500Principal().getName());
             } catch (Exception e) {
                 log.error("Failed to load signing credentials: " + e.getMessage());
                 return CommandResult.CLI_FAILURE;
@@ -370,7 +371,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
         totalFailedRequests = 0;
 
         // Start progress tracking thread if enabled
-        Thread progressThread = null;
+        Thread progressThread;
         if (progressInterval > 0) {
             progressThread = new Thread(() -> {
                 long lastCompleted = 0;
@@ -390,8 +391,8 @@ public class OcspStressTestCommand extends ErceCommandBase {
                         double intervalSeconds = (currentTime - lastTime) / 1000.0;
                         double requestsPerSec = intervalSeconds > 0 ? intervalRequests / intervalSeconds : 0;
 
-                        System.out.println(String.format("Progress: %d requests (%d successful, %d failed) - %.2f req/s",
-                                currentCompleted, totalSuccessfulRequests, totalFailedRequests, requestsPerSec));
+                        System.out.printf("Progress: %d requests (%d successful, %d failed) - %.2f req/s%n",
+                                currentCompleted, totalSuccessfulRequests, totalFailedRequests, requestsPerSec);
 
                         lastCompleted = currentCompleted;
                         lastTime = currentTime;
@@ -621,7 +622,6 @@ public class OcspStressTestCommand extends ErceCommandBase {
                     }
                 } catch (NumberFormatException e) {
                     log.warn("Skipping invalid serial number at line " + lineNumber + ": " + line);
-                    continue;
                 }
             }
         } catch (IOException e) {
@@ -661,7 +661,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
             fis = new FileInputStream(keystorePath);
 
             // Try PKCS12 first
-            KeyStore keystore = null;
+            KeyStore keystore;
             try {
                 keystore = KeyStore.getInstance("PKCS12");
                 keystore.load(fis, password.toCharArray());
@@ -883,17 +883,12 @@ public class OcspStressTestCommand extends ErceCommandBase {
                         .build(responderCert);
 
                 // Verify the OCSP response signature
-                boolean signatureValid = basicResp.isSignatureValid(verifierProvider);
 
-                if (!signatureValid) {
-                    return false;
-                }
+                return basicResp.isSignatureValid(verifierProvider);
 
                 // TODO: Optionally verify that the OCSP responder certificate is trusted
                 // (issued by the CA certificate or explicitly trusted)
                 // For stress testing purposes, we trust the responder cert if signature is valid
-
-                return true;
             } else {
                 // OCSP response is signed directly by the CA certificate
                 ContentVerifierProvider verifierProvider =

@@ -9,12 +9,14 @@ Erce is the Easy REST Client for EJBCA: a FOSS, self-contained Gradle/Java CLI t
 - Gradle wrapper only: `./gradlew build` compiles, builds `build/erce-<version>.jar` and copies runtime dependencies to `build/lib/` (the jar's `Class-Path` points there).
 - Run: `java -jar build/erce-<version>.jar --help`. Main class is `com.keyfactor.ejbca.client.ErceClient`.
 - Java 17 source compatibility.
-- Sources are in `src/main/java` (the Gradle source dir is set to `src`, tests to `src-test`; `src-test` does not exist yet). Service manifests are in `src/main/resources/META-INF/services`.
+- Sources are in `src/main/java` and tests in `src/test/java` (the Gradle defaults). Service manifests are in `src/main/resources/META-INF/services`.
 - Dependencies resolve from Maven Central plus the bundled jars in `lib/` (`flatDir`). Be restrictive with new dependencies: they need a permissive, redistributable license.
 
 ## Code layout
 
-Package `com.keyfactor.ejbca.client`. Each CLI command is a class registered via the `META-INF/services` manifest and extends `ErceCommandBase`. Commands are grouped by subpackage (`ca`, `certificate`, `configdump`, `enroll`, `stress`) plus top-level commands such as `GetStatusCommand` and `RevokeCommand`. When adding a command, follow an existing one in the same area and register it in the service manifest. Update the "Supported Endpoints" or command documentation in `README.md` when behavior or flags change.
+Package `com.keyfactor.ejbca.client`. Each CLI command is a class registered via the `META-INF/services` manifest. Commands that call the EJBCA REST API extend `ErceRestCommandBase`; others (such as the OCSP stress test) extend `ErceCommandBase` directly. Commands are grouped by subpackage (`ca`, `certificate`, `configdump`, `enroll`, `stress`) plus top-level commands such as `GetStatusCommand` and `RevokeCommand`. When adding a command, follow an existing one in the same area and register it in the service manifest. Update the "Supported Endpoints" or command documentation in `README.md` when behavior or flags change.
+
+Shared options are registered and parsed in the base classes: `ErceCommandBase` only parses and strips them, and `ErceRestCommandBase` registers the REST options: the authentication keystore, `--hostname` and the server TLS trust options (`--truststore`, `--trust-authkeystore-chain`, `--insecure`). REST commands get the TLS context from `getSslContext()`; never build one with a trust-all strategy elsewhere.
 
 ## Conventions
 
@@ -22,7 +24,7 @@ Package `com.keyfactor.ejbca.client`. Each CLI command is a class registered via
 - Keep it simple; build only what is needed now. Document intent, not mechanics.
 - Never use real or customer data, hostnames, credentials or keystores in code, tests, docs or examples. Use RFC-reserved domains (`example.com`, `.test`), reserved IPs and example identities.
 - Never commit secrets, keystores or generated output (`build/`, `.idea/`).
-- Tests (when added) use **JUnit 4 only**, live in `src-test/`, and must not depend on a running EJBCA unless clearly separated as system tests.
+- Tests use **JUnit 5 (Jupiter)**, live in `src/test/java/` (run with `./gradlew test`), and must not depend on a running EJBCA unless clearly separated as system tests. Unit test classes end in `UnitTest`.
 
 ## Commits and versioning
 

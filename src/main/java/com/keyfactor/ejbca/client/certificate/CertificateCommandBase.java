@@ -12,13 +12,13 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client.certificate;
 
-import com.keyfactor.ejbca.client.ErceCommandBase;
+import com.keyfactor.ejbca.client.ErceRestCommandBase;
 
 /**
  * Base class for all search related commands
  */
 
-public abstract class CertificateCommandBase extends ErceCommandBase {
+public abstract class CertificateCommandBase extends ErceRestCommandBase {
 
 	private final String MAIN_COMMAND = "certificate";
 	

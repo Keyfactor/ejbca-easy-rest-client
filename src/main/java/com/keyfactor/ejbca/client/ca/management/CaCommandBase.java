@@ -12,13 +12,13 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client.ca.management;
 
-import com.keyfactor.ejbca.client.ErceCommandBase;
+import com.keyfactor.ejbca.client.ErceRestCommandBase;
 
 /**
  * Base command for the ca command tree
  */
 
-public abstract class CaCommandBase extends ErceCommandBase {
+public abstract class CaCommandBase extends ErceRestCommandBase {
 
 	private final String MAIN_COMMAND = "ca";
 	

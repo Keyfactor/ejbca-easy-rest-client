@@ -47,7 +47,7 @@ import com.keyfactor.util.CertTools;
  * A CLI command for revoking a certificate through the EJBCA REST API.
  *
  */
-public class RevokeCommand extends ErceCommandBase {
+public class RevokeCommand extends ErceRestCommandBase {
 
 	private static final String REVOCATION_DEFAULT = "UNSPECIFIED";
 
@@ -92,8 +92,7 @@ public class RevokeCommand extends ErceCommandBase {
 		String issuerDn = parameters.get(ISSUER_ARG);
 		String serialnumber = parameters.get(SN_ARG);
 		final String certificateFile = parameters.get(CERTIFICATE_ARG);
-		if (!((!StringUtils.isBlank(serialnumber) && !StringUtils.isBlank(issuerDn))
-				^ !StringUtils.isBlank(certificateFile))) {
+		if ((!StringUtils.isBlank(serialnumber) && !StringUtils.isBlank(issuerDn)) == !StringUtils.isBlank(certificateFile)) {
 			log.error("Cannot define both (" + SN_ARG + " + " + ISSUER_ARG + ") and " + CERTIFICATE_ARG);
 			return CommandResult.CLI_FAILURE;
 		} else if (StringUtils.isBlank(serialnumber) && StringUtils.isBlank(issuerDn)
@@ -132,9 +131,9 @@ public class RevokeCommand extends ErceCommandBase {
 		if (StringUtils.isBlank(revocationReason)) {
 			revocationReason = REVOCATION_DEFAULT;
 		}
-		final String restUrl = new StringBuilder().append("https://").append(getHostname()).append(COMMAND_URL_PREFIX)
-				.append(issuerDn).append("/").append(serialnumber).append(COMMAND_URL_SUFFIX).append("?reason=")
-				.append(revocationReason).append("&date=").append(revocationDate).toString();
+		final String restUrl = "https://" + getHostname() + COMMAND_URL_PREFIX +
+                issuerDn + "/" + serialnumber + COMMAND_URL_SUFFIX + "?reason=" +
+                revocationReason + "&date=" + revocationDate;
 		final String payload;
 		try {
 			// Construct the parameter payload
@@ -193,8 +192,7 @@ public class RevokeCommand extends ErceCommandBase {
 	}
 
 	private String escapeInvalidUrlCharacters(final String urlElement) {
-		String result = urlElement.replace(" ", "%20").replace("+", "%2b");
-		return result;
+        return urlElement.replace(" ", "%20").replace("+", "%2b");
 	}
 
 }

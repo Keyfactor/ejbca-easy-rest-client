@@ -12,13 +12,13 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client.configdump;
 
-import com.keyfactor.ejbca.client.ErceCommandBase;
+import com.keyfactor.ejbca.client.ErceRestCommandBase;
 
 /**
  * Base class for ConfigDump commands
  */
 
-public abstract class ConfigDumpCommandBase extends ErceCommandBase {
+public abstract class ConfigDumpCommandBase extends ErceRestCommandBase {
 
 	private static final String MAINCOMMAND = "configdump";
 	
