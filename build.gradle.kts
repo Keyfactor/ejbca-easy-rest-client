@@ -15,7 +15,6 @@ repositories {
 }
 
 dependencies {
-    api(libs.com.googlecode.json.simple.json.simple)
     api(libs.org.bouncycastle.bcprov.jdk18on)
     api(libs.org.bouncycastle.bcutil.jdk18on)
     api(libs.org.bouncycastle.bcpkix.jdk18on)
@@ -30,6 +29,7 @@ dependencies {
     api(libs.com.keyfactor.keyfactor.commons.cli)
     api(libs.com.keyfactor.x509.common.util)
     api(libs.com.fasterxml.jackson.core)
+    api(libs.com.google.code.gson.gson)
 
     testImplementation(platform(libs.org.junit.junit.bom))
     testImplementation(libs.org.junit.jupiter.junit.jupiter)
@@ -38,6 +38,9 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    testLogging {
+        events("passed", "skipped", "failed")
+    }
 }
 
 tasks.register<Copy>("copyDependencies") {
@@ -71,6 +74,6 @@ tasks.jar {
 }
 
 group = "com.keyfactor"
-version = "2.1.0"
+version = "2.1.1"
 description = "Easy REST Client for EJBCA"
 java.sourceCompatibility = JavaVersion.VERSION_17

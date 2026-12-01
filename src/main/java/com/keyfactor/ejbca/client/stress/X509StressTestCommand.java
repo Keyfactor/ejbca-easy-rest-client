@@ -46,6 +46,7 @@ import java.util.concurrent.ExecutionException;
 import javax.net.ssl.SSLContext;
 
 import com.keyfactor.ejbca.client.ErceRestCommandBase;
+import com.keyfactor.ejbca.client.JsonUtil;
 import com.keyfactor.util.Base64;
 import com.keyfactor.util.CertTools;
 import com.keyfactor.util.certificate.DnComponents;
@@ -82,9 +83,8 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 
 /**
  * This class provides the ability to use ERCE to perform a stress test against
@@ -593,9 +593,8 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 							case 201:
 								// Certificate issued successfully
 								try {
-									final JSONParser jsonParser = new JSONParser();
-									final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(responseString);
-									final String base64cert = (String) actualJsonObject.get("certificate");
+									final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
+									final String base64cert = JsonUtil.getString(actualJsonObject, "certificate");
 									byte[] certBytes = Base64.decode(base64cert.getBytes());
 									X509Certificate certificate = CertTools.getCertfromByteArray(certBytes, X509Certificate.class);
 
@@ -613,7 +612,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 									if (revokeAfterIssuance) {
 										revokeCertificate(certificate, issuerDn, serialNumber, backdateRevocation, row, i, cnInfo, revocationFailures);
 									}
-								} catch (ParseException | CertificateParsingException e) {
+								} catch (JsonParseException | CertificateParsingException e) {
 									String msgParseError = "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - Failed to parse certificate: " + e.getMessage();
 									getLogger().error(msgParseError);
 									issuanceFailures.add(msgParseError);
@@ -776,7 +775,6 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		return log;
 	}
 
-	@SuppressWarnings("unchecked")
 	private void generatePayloads(final int numberOfThreads, final int requestPerThread, final String caName,
 			final String certificateProfileName, final String endEntityProfileName, final boolean singleKey, final String prefix, final String postfix, final String keyAlg, final String keySpec, final String customSubjectDn, final String customSubjectAltName, final int historyCount, final String saveKeysDir, final String loadKeysDir) {
 		// Calculate total certificates: base certificates + additional history certificates
@@ -871,17 +869,15 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 						pm.writeObject(pkcs10);
 						pm.close();
 						final String p10pem = pemout.toString();
-						JSONObject param = new JSONObject();
-						param.put("certificate_request", p10pem);
-						param.put("certificate_profile_name", certificateProfileName);
-						param.put("end_entity_profile_name", endEntityProfileName);
-						param.put("certificate_authority_name", caName);
-						param.put("username", endEntityName);
-						param.put("password", password);
-						param.put("include_chain", "false");
-						final StringWriter out = new StringWriter();
-						param.writeJSONString(out);
-						final String payload = out.toString();
+						final JsonObject param = new JsonObject();
+						param.addProperty("certificate_request", p10pem);
+						param.addProperty("certificate_profile_name", certificateProfileName);
+						param.addProperty("end_entity_profile_name", endEntityProfileName);
+						param.addProperty("certificate_authority_name", caName);
+						param.addProperty("username", endEntityName);
+						param.addProperty("password", password);
+						param.addProperty("include_chain", "false");
+						final String payload = param.toString();
 						this.payloads[i][payloadIndex] = payload;
 						this.subjectDns[i][payloadIndex] = subjectDn;
 						payloadIndex++;
@@ -1114,10 +1110,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			final String revokeUrl = urlBuilder.toString();
 
 			// Create revocation request
-			JSONObject param = new JSONObject();
-			final StringWriter out = new StringWriter();
-			param.writeJSONString(out);
-			final String payload = out.toString();
+			final String payload = new JsonObject().toString();
 
 			final HttpPut revokeRequest = new HttpPut(revokeUrl);
 			revokeRequest.setEntity(new StringEntity(payload));
@@ -1478,10 +1471,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 					String restUrl = urlBuilder.toString();
 
 					try {
-						JSONObject param = new JSONObject();
-						final StringWriter out = new StringWriter();
-						param.writeJSONString(out);
-						final String payload = out.toString();
+						final String payload = new JsonObject().toString();
 
 						final HttpPut request = new HttpPut(restUrl);
 						request.setEntity(new StringEntity(payload));
