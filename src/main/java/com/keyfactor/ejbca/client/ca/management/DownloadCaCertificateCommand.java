@@ -14,7 +14,6 @@ package com.keyfactor.ejbca.client.ca.management;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringWriter;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyManagementException;
@@ -32,7 +31,6 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
 
 /**
  * Allows for the download of a CA certificate chain
@@ -55,14 +53,11 @@ public class DownloadCaCertificateCommand extends CaCommandBase {
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
 		final String subjectDn = parameters.get(SUBJECT_DN_ARG);
-		final String restUrl = new StringBuilder().append("https://").append(getHostname())
-				.append(COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX).toString();
+		final String restUrl = "https://" + getHostname() +
+                COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX;
 		
 		// Construct the parameter payload
 		try {
-			JSONObject param = new JSONObject();
-			final StringWriter out = new StringWriter();
-			param.writeJSONString(out);
 			final HttpGet request = new HttpGet(restUrl);			
 			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
 				final InputStream entityContent = response.getEntity().getContent();

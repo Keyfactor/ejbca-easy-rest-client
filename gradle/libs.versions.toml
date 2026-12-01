@@ -2,7 +2,6 @@
 # https://docs.gradle.org/current/userguide/platforms.html#sub::toml-dependencies-format
 
 [versions]
-com-googlecode-json-simple-json-simple = "1.1.1"
 com-keyfactor-keyfactor-commons-cli = "2.0.0"
 com-keyfactor-servicemanifestbuilder = "1.0.2"
 com-keyfactor-x509-common-util = "5.14.0"
@@ -18,10 +17,10 @@ org-bouncycastle-bcutil-jdk18on = "1.87"
 org-codehaus-mojo-exec-maven-plugin = "3.8.0"
 org-jboss-resteasy-resteasy-client = "7.0.6.Final"
 com-fasterxml-jackson-core-jackson-databind = "2.23.0"
+com-google-code-gson-gson = "2.15.0"
 org-junit-junit-bom = "6.1.3"
 
 [libraries]
-com-googlecode-json-simple-json-simple = { module = "com.googlecode.json-simple:json-simple", version.ref = "com-googlecode-json-simple-json-simple" }
 com-keyfactor-keyfactor-commons-cli = { module = "com.keyfactor:keyfactor-commons-cli", version.ref = "com-keyfactor-keyfactor-commons-cli" }
 com-keyfactor-servicemanifestbuilder = { module = "com.keyfactor:servicemanifestbuilder", version.ref = "com-keyfactor-servicemanifestbuilder" }
 com-keyfactor-x509-common-util = { module = "com.keyfactor:x509-common-util", version.ref = "com-keyfactor-x509-common-util" }
@@ -37,6 +36,7 @@ org-bouncycastle-bcutil-jdk18on = { module = "org.bouncycastle:bcutil-jdk18on", 
 org-codehaus-mojo-exec-maven-plugin = { module = "org.codehaus.mojo:exec-maven-plugin", version.ref = "org-codehaus-mojo-exec-maven-plugin" }
 org-jboss-resteasy-resteasy-client = { module = "org.jboss.resteasy:resteasy-client", version.ref = "org-jboss-resteasy-resteasy-client" }
 com-fasterxml-jackson-core = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "com-fasterxml-jackson-core-jackson-databind" }
+com-google-code-gson-gson = { module = "com.google.code.gson:gson", version.ref = "com-google-code-gson-gson" }
 org-junit-junit-bom = { module = "org.junit:junit-bom", version.ref = "org-junit-junit-bom" }
 org-junit-jupiter-junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 org-junit-platform-junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

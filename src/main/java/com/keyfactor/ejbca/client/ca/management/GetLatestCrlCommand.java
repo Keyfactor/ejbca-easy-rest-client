@@ -33,9 +33,9 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.keyfactor.ejbca.client.JsonUtil;
 
 import com.keyfactor.util.Base64;
 
@@ -69,8 +69,8 @@ public class GetLatestCrlCommand extends CaCommandBase {
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
 		final String subjectDn = parameters.get(ISSUER_DN_ARG);
-		String restUrl = new StringBuilder().append("https://").append(getHostname())
-				.append(COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX).toString();
+		String restUrl = "https://" + getHostname() +
+                COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX;
 		
 		final File destination;	
 		if (parameters.containsKey(DESTINATION_ARG)) {
@@ -97,7 +97,7 @@ public class GetLatestCrlCommand extends CaCommandBase {
 		try {
 			restUrl += "?deltaCrl=" + delta;
 			if(partitionIndex != null) {
-				restUrl += "crlPartitionIndex=" + partitionIndex.intValue();
+				restUrl += "crlPartitionIndex=" + partitionIndex;
 			}		
 			final HttpGet request = new HttpGet(restUrl);	
 			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
@@ -109,16 +109,17 @@ public class GetLatestCrlCommand extends CaCommandBase {
 					break;
 				case 200:
 				case 201:
-					final JSONParser jsonParser = new JSONParser();
-					final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(responseString);
-					final String format = (String) actualJsonObject.get("response_format");
-					final String crlString = (String) actualJsonObject.get("crl");
-					if(format.equals("DER")) {
+					final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
+					final String format = JsonUtil.getString(actualJsonObject, "response_format");
+					final String crlString = JsonUtil.getString(actualJsonObject, "crl");
+                    assert format != null;
+                    if(format.equals("DER")) {
 						File crlFile = new File(destination, subjectDn + ".crl");
 						// Write the resulting cert to file
 						try {
 							FileOutputStream fos = new FileOutputStream(crlFile);
-							fos.write(Base64.decode(crlString.getBytes()));
+                            assert crlString != null;
+                            fos.write(Base64.decode(crlString.getBytes()));
 							fos.close();
 						} catch (IOException e) {
 							getLogger().error(
@@ -137,7 +138,7 @@ public class GetLatestCrlCommand extends CaCommandBase {
 					break;
 				}
 			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-					| KeyStoreException | ParseException e) {
+					| KeyStoreException | JsonParseException e) {
 				log.error("Could not perform request: " + e.getMessage());
 				return CommandResult.FUNCTIONAL_FAILURE;
 			} 

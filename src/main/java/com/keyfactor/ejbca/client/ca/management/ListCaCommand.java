@@ -14,14 +14,12 @@ package com.keyfactor.ejbca.client.ca.management;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.UnrecoverableKeyException;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 
 import org.apache.commons.io.IOUtils;
@@ -30,10 +28,11 @@ import org.apache.http.client.methods.HttpGet;
 import org.apache.log4j.Logger;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
-import org.json.simple.JSONArray;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.keyfactor.ejbca.client.JsonUtil;
 
 /**
  * Lists all available CAs
@@ -54,12 +53,8 @@ public class ListCaCommand extends CaCommandBase {
 	
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
-		final String restUrl = new StringBuilder().append("https://").append(getHostname()).append(COMMAND_URL).toString();
+		final String restUrl = "https://" + getHostname() + COMMAND_URL;
 		try {
-			// Construct the parameter payload
-			JSONObject param = new JSONObject();
-			final StringWriter out = new StringWriter();
-			param.writeJSONString(out);
 			final HttpGet request = new HttpGet(restUrl);
 			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
 				final InputStream entityContent = response.getEntity().getContent();
@@ -70,22 +65,21 @@ public class ListCaCommand extends CaCommandBase {
 					break;
 				case 200:
 				case 201:
-					final JSONParser jsonParser = new JSONParser();			
-					final JSONObject returnObject = (JSONObject) jsonParser.parse(responseString);
-					final JSONArray jsonArray = (JSONArray) returnObject.get("certificate_authorities");
-					@SuppressWarnings("unchecked")
-		            Iterator<JSONObject> iterator = jsonArray.iterator();
+					final JsonObject returnObject = JsonUtil.parseObject(responseString);
+					final JsonArray jsonArray = returnObject.getAsJsonArray("certificate_authorities");
 					StringBuilder stringBuilder = new StringBuilder();
 					List<String[]> caContents = new ArrayList<>();
-		            while (iterator.hasNext()) {
-		            	JSONObject caRow = iterator.next();
-		            	final String issuerDn = (String) caRow.get(ISSUER_DN_LABEL);
-		            	final String subjectDn = (String) caRow.get(SUBJECT_DN_LABEL);
-		            	final Long caId = (Long) caRow.get(ID_LABEL);
-		            	final String name = (String) caRow.get(NAME_LABEL);
-		            	final String expires = (String) caRow.get(EXPIRES_LABEL);
-		            	final Boolean isExternal = (Boolean) caRow.get(IS_EXTERNAL_LABEL);
-		            	caContents.add(new String[]{name, caId.toString(), isExternal.toString(), subjectDn, issuerDn, expires});
+		            for (final JsonElement caElement : jsonArray) {
+		            	final JsonObject caRow = caElement.getAsJsonObject();
+		            	final String issuerDn = JsonUtil.getString(caRow, ISSUER_DN_LABEL);
+		            	final String subjectDn = JsonUtil.getString(caRow, SUBJECT_DN_LABEL);
+		            	final Long caId = JsonUtil.getLong(caRow, ID_LABEL);
+		            	final String name = JsonUtil.getString(caRow, NAME_LABEL);
+		            	final String expires = JsonUtil.getString(caRow, EXPIRES_LABEL);
+		            	final Boolean isExternal = JsonUtil.getBoolean(caRow, IS_EXTERNAL_LABEL);
+                        assert caId != null;
+                        assert isExternal != null;
+                        caContents.add(new String[]{name, caId.toString(), isExternal.toString(), subjectDn, issuerDn, expires});
 
 		            }
 		            stringBuilder.append(bold("The following CAs are available in the current instance:\n"));
@@ -99,7 +93,7 @@ public class ListCaCommand extends CaCommandBase {
 					break;
 				}
 			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-					| KeyStoreException | ParseException e) {
+					| KeyStoreException | JsonParseException e) {
 				log.error("Could not perform request: " + e.getMessage());
 				return CommandResult.FUNCTIONAL_FAILURE;
 			}
