@@ -60,6 +60,14 @@ public class EnrollGenKeysCommand extends EnrollCommandBase {
 	private static final Set<String> RSA_KEY_SIZES = new LinkedHashSet<>(
 			Arrays.asList("1024", "1536", "2048", "3072", "4096", "6144", "8192"));
 	private static final Set<String> EC_CURVES = AlgorithmTools.getNamedEcCurvesMap().keySet();
+	/** SLH-DSA (FIPS 205) parameter sets. Each is a key algorithm of its own, so no key spec is needed. */
+	static final Set<String> SLHDSA_ALGORITHMS = new LinkedHashSet<>(Arrays.asList(
+			AlgorithmConstants.KEYALGORITHM_SLHDSA_SHA2_128S, AlgorithmConstants.KEYALGORITHM_SLHDSA_SHAKE_128S,
+			AlgorithmConstants.KEYALGORITHM_SLHDSA_SHA2_128F, AlgorithmConstants.KEYALGORITHM_SLHDSA_SHAKE_128F,
+			AlgorithmConstants.KEYALGORITHM_SLHDSA_SHA2_192S, AlgorithmConstants.KEYALGORITHM_SLHDSA_SHAKE_192S,
+			AlgorithmConstants.KEYALGORITHM_SLHDSA_SHA2_192F, AlgorithmConstants.KEYALGORITHM_SLHDSA_SHAKE_192F,
+			AlgorithmConstants.KEYALGORITHM_SLHDSA_SHA2_256S, AlgorithmConstants.KEYALGORITHM_SLHDSA_SHAKE_256S,
+			AlgorithmConstants.KEYALGORITHM_SLHDSA_SHA2_256F, AlgorithmConstants.KEYALGORITHM_SLHDSA_SHAKE_256F));
 
 	private PublicKey publicKey;
 	private PrivateKey privateKey;
@@ -74,7 +82,8 @@ public class EnrollGenKeysCommand extends EnrollCommandBase {
 											+ AlgorithmConstants.KEYALGORITHM_MLDSA44 + ", "
 											+ AlgorithmConstants.KEYALGORITHM_MLDSA65 + ", "
 											+ AlgorithmConstants.KEYALGORITHM_MLDSA87 + ", "
-											+ "]"));
+											+ String.join(", ", SLHDSA_ALGORITHMS)
+											+ " ]"));
 		StringBuilder ecCurvesFormatted = new StringBuilder();
 		ecCurvesFormatted.append("[");
 		for (String curveName : EC_CURVES) {
@@ -85,7 +94,7 @@ public class EnrollGenKeysCommand extends EnrollCommandBase {
 		registerParameter(new Parameter(KEYSPEC_ARG, "Key Specification", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
 				ParameterMode.ARGUMENT,
 				"Key Specification.\n If cipher was RSA, must be one of [ 1024, 1536, 2048, 3072, 4096, 6144, 8192 ].\n If cipher was EC, must be one of "
-						+ ecCurvesFormatted + ". Should be omitted for Ed25519 and Ed448, or ML_DSA44/65/87."));
+						+ ecCurvesFormatted + ". Should be omitted for Ed25519, Ed448, ML-DSA and SLH-DSA."));
 	}
 
 	private static final Logger log = Logger.getLogger(EnrollGenKeysCommand.class);
@@ -127,8 +136,11 @@ public class EnrollGenKeysCommand extends EnrollCommandBase {
 		case AlgorithmConstants.KEYALGORITHM_MLDSA87:
 			keyAlg = AlgorithmConstants.KEYALGORITHM_MLDSA87;
 			break;
-			
 		default:
+			if (SLHDSA_ALGORITHMS.contains(keyAlg.toUpperCase())) {
+				keyAlg = keyAlg.toUpperCase();
+				break;
+			}
 			log.error("Key Algorithm " + keyAlg + " was unknown.");
 			return CommandResult.CLI_FAILURE;
 		}
@@ -172,12 +184,11 @@ public class EnrollGenKeysCommand extends EnrollCommandBase {
 		return result;
 	}
 
-	private static KeyStore createP12(final String alias, final PrivateKey privateKey,
+	static KeyStore createP12(final String alias, final PrivateKey privateKey,
 			final X509Certificate certificate, final String keystorePassword)
 			throws CertificateException, NoSuchAlgorithmException, InvalidKeySpecException {
-		
-		KeyStore store = KeyTools.createP12("Foo", privateKey, certificate, (X509Certificate) null, KeyStoreCipher.PKCS12_AES256_AES128);
-		return store;
+
+        return KeyTools.createP12(alias, privateKey, certificate, (X509Certificate) null, KeyStoreCipher.PKCS12_AES256_AES128);
 		
 	}
 

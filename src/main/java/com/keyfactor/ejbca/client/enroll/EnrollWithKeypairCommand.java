@@ -12,7 +12,6 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client.enroll;
 
-import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.security.PrivateKey;
@@ -21,6 +20,7 @@ import java.security.PublicKey;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.PEMKeyPair;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
@@ -65,8 +65,8 @@ public class EnrollWithKeypairCommand extends EnrollCommandBase {
 		return super.execute(parameters);
 	}
 
-	private PublicKey readPublicKey(final String filename) throws IOException {
-		FileReader keyReader = new FileReader(new File(filename));
+	static PublicKey readPublicKey(final String filename) throws IOException {
+		FileReader keyReader = new FileReader(filename);
 		try (PemReader pemReader = new PemReader(keyReader)) {
 			PemObject pemObject = pemReader.readPemObject();
 			byte[] content = pemObject.getContent();
@@ -74,17 +74,18 @@ public class EnrollWithKeypairCommand extends EnrollCommandBase {
 		}
 	}
 
-	private PrivateKey readPrivateKey(final String filename) throws IOException {
-		try (FileReader keyReader = new FileReader(new File(filename))) {
+	static PrivateKey readPrivateKey(final String filename) throws IOException {
+		try (FileReader keyReader = new FileReader(filename)) {
 			try (PEMParser pemParser = new PEMParser(keyReader)) {
 				Object pemObject = pemParser.readObject();
 				PrivateKeyInfo privateKeyInfo;
 				if (pemObject instanceof PEMKeyPair) {
 					privateKeyInfo = ((PEMKeyPair) pemObject).getPrivateKeyInfo();
 				} else {
-					privateKeyInfo = PrivateKeyInfo.getInstance(pemParser.readObject());
+					// PKCS#8 ("PRIVATE KEY"), the only PEM format for e.g. ML-DSA and SLH-DSA keys
+					privateKeyInfo = PrivateKeyInfo.getInstance(pemObject);
 				}
-				JcaPEMKeyConverter converter = new JcaPEMKeyConverter();
+				JcaPEMKeyConverter converter = new JcaPEMKeyConverter().setProvider(BouncyCastleProvider.PROVIDER_NAME);
 				return converter.getPrivateKey(privateKeyInfo);
 			}
 		}
