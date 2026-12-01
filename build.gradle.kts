@@ -24,7 +24,6 @@ dependencies {
     api(libs.org.apache.logging.log4j.log4j.core)
     api(libs.org.apache.logging.log4j.log4j.v1.v2.api)
     api(libs.org.apache.commons.commons.lang3)
-    api(libs.commons.lang.commons.lang)
     api(libs.org.codehaus.mojo.exec.maven.plugin)
     api(libs.org.jboss.resteasy.resteasy.client)
     api(libs.jakarta.ws.rs.jakarta.ws.rs.api)
@@ -72,6 +71,6 @@ tasks.jar {
 }
 
 group = "com.keyfactor"
-version = "2.0.0"
+version = "2.0.1"
 description = "Easy REST Client for EJBCA"
 java.sourceCompatibility = JavaVersion.VERSION_17
