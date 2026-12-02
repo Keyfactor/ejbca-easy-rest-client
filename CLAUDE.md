@@ -16,6 +16,8 @@ Erce is the Easy REST Client for EJBCA: a FOSS, self-contained Gradle/Java CLI t
 
 Package `com.keyfactor.ejbca.client`. Each CLI command is a class registered via the `META-INF/services` manifest. Commands that call the EJBCA REST API extend `ErceRestCommandBase`; others (such as the OCSP stress test) extend `ErceCommandBase` directly. Commands are grouped by subpackage (`ca`, `certificate`, `configdump`, `enroll`, `stress`) plus top-level commands such as `GetStatusCommand` and `RevokeCommand`. When adding a command, follow an existing one in the same area and register it in the service manifest. Update the "Supported Endpoints" or command documentation in `README.md` when behavior or flags change.
 
+When EJBCA offers an endpoint in more than one REST API version (for example `v1/certificate/search` and `v2/certificate/search`), implement only the latest version. Don't add commands for superseded versions.
+
 Shared options are registered and parsed in the base classes: `ErceCommandBase` only parses and strips them, and `ErceRestCommandBase` registers the REST options: the authentication keystore, `--hostname` and the server TLS trust options (`--truststore`, `--trust-authkeystore-chain`, `--insecure`). REST commands get the TLS context from `getSslContext()`; never build one with a trust-all strategy elsewhere.
 
 ## Conventions

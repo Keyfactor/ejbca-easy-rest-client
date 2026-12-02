@@ -20,7 +20,11 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.KeyManagementException;
 import java.security.KeyStore;
@@ -359,6 +363,40 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		final File file = new File(destinationDirectory, toSafeFileName(fileName));
 		Files.write(file.toPath(), content);
 		return file;
+	}
+
+	/**
+	 * Writes a file that holds a private key, such as a keystore, to the destination directory, like
+	 * {@link #writeToDestination(String, byte[])}. Where the file system supports POSIX permissions, the file is created
+	 * readable and writable only by its owner, so other users on the machine can not read it. An existing file with
+	 * the same name is replaced only once the new content has been written, so a failed write leaves it intact.
+	 *
+	 * @param fileName the file name, for example a username with an extension
+	 * @return the file that was written
+	 */
+	protected File writeSecretToDestination(final String fileName, final byte[] content) throws IOException {
+		if (!destinationRegistered) {
+			throw new IllegalStateException("registerDestinationParameter() was not called.");
+		}
+		final Path path = new File(destinationDirectory, toSafeFileName(fileName)).toPath();
+		final Path directory = destinationDirectory.toPath();
+		// The temporary file is created with the restricted permissions, rather than changing them after the content
+		// is written, and in the destination directory, so that the move below can be atomic
+		final Path temporary = path.getFileSystem().supportedFileAttributeViews().contains("posix")
+				? Files.createTempFile(directory, ".erce-", ".tmp",
+						PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+				: Files.createTempFile(directory, ".erce-", ".tmp");
+		try {
+			Files.write(temporary, content);
+			try {
+				Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} finally {
+			Files.deleteIfExists(temporary);
+		}
+		return path.toFile();
 	}
 
 	/**
