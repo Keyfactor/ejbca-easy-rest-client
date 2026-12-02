@@ -39,23 +39,41 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLPeerUnverifiedException;
 
+import org.apache.http.HttpEntity;
 import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpDelete;
+import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpPut;
 import org.apache.http.client.methods.HttpRequestBase;
 import org.apache.http.conn.ssl.TrustAllStrategy;
+import org.apache.http.entity.ContentType;
+import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.http.ssl.SSLContexts;
+import org.apache.http.util.EntityUtils;
+import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
+import com.google.gson.JsonElement;
+
 /**
  * Base class for commands that call the EJBCA REST API over mutual TLS. Adds the shared options for the client
  * authentication keystore, the hostname, and which server TLS certificates are trusted, and builds the TLS context and
  * HTTP requests from them.
+ * <p>
+ * New commands send requests with {@link #get(String)}, {@link #post(String, JsonElement)},
+ * {@link #put(String, JsonElement)} and {@link #delete(String)}, and return {@link #reportFailure(RestResponse)} for
+ * any response that is not {@link RestResponse#isSuccess()}, so that every failure gives a non-zero exit code. Commands
+ * can opt in to shared options with {@link #registerJsonOutputParameter()}, {@link #registerDestinationParameter()} and
+ * {@link #registerSecretParameter(String, String, String, boolean, String)}.
  */
 public abstract class ErceRestCommandBase extends ErceCommandBase {
 
@@ -67,8 +85,38 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	private static final String TRUSTSTORE_PASS_ARG = "--truststorepass";
 	private static final String TRUST_AUTHENTICATION_KEYSTORE_CHAIN_ARG = "--trust-authkeystore-chain";
 	private static final String INSECURE_ARG = "--insecure";
+	private static final String JSON_ARG = "--json";
+	private static final String DESTINATION_ARG = "--destination";
+
+	/**
+	 * Explains how {@link #writeToDestination(String, byte[])} changes file names, for the help text of commands that
+	 * use it.
+	 */
+	protected static final String SAFE_FILE_NAME_HELP = "In the file name, every character except letters, digits, "
+			+ "spaces and . , = _ + - is replaced with _, so the file is always written inside the destination directory. "
+			+ "For example the issuer DN CN=Example CA,O=AT&T,C=SE gives CN=Example CA,O=AT_T,C=SE.crl.";
+
+	/** The path of the EJBCA REST API on the server. Paths given to the request helpers are relative to this. */
+	protected static final String API_ROOT = "/ejbca/ejbca-rest-api";
 
 	private static final String PEM_BEGIN = "-----BEGIN";
+
+	/**
+	 * A secret (password or PIN) that can be given as an argument, read from a file with file:&lt;path&gt;, or
+	 * prompted for.
+	 */
+	private record SecretParameter(String argument, String promptArgument, boolean mandatory) {
+	}
+
+	private final List<SecretParameter> secretParameters = new ArrayList<>();
+	/*
+	 * Set by the opt-in register methods. Checking these rather than isParameterRegistered() leaves alone commands
+	 * that register an option with the same name themselves, such as --destination in EnrollCommandBase.
+	 */
+	private boolean jsonOutputRegistered;
+	private boolean destinationRegistered;
+	private boolean jsonOutput;
+	private File destinationDirectory;
 
 	private KeyStore authenticationKeystore;
 	private String keystorePassword;
@@ -181,7 +229,263 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		defensiveCopy.remove(TRUSTSTORE_PASS_ARG);
 		defensiveCopy.remove(TRUST_AUTHENTICATION_KEYSTORE_CHAIN_ARG);
 		defensiveCopy.remove(INSECURE_ARG);
+
+		if (!readSecretParameters(parameters, defensiveCopy) || !readOutputParameters(parameters, defensiveCopy)) {
+			return null;
+		}
 		return defensiveCopy;
+	}
+
+	/**
+	 * Registers a secret, such as a password or PIN, as two options: <code>argument</code> takes the secret itself
+	 * (or file:&lt;path&gt; to read it from the first line of a file), and the <code>promptArgument</code> flag prompts
+	 * for it without echoing. At most one of them may be given. Call this from the command's initializer.
+	 * <p>
+	 * The command reads the secret with <code>parameters.get(argument)</code>, whichever way it was given.
+	 *
+	 * @param argument the option that takes the secret, for example <code>--password</code>
+	 * @param promptArgument the flag that prompts for it, for example <code>-p</code>
+	 * @param name a short name for the secret, used in the help text and errors, for example "Crypto token PIN"
+	 * @param mandatory true if one of the two options must be given
+	 * @param description what the secret is used for
+	 */
+	protected void registerSecretParameter(final String argument, final String promptArgument, final String name,
+			final boolean mandatory, final String description) {
+		// Both are optional for the parser, since either can be given. readSecretParameters() checks mandatory.
+		registerParameter(new Parameter(argument, name, MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
+				ParameterMode.ARGUMENT, description + (mandatory ? " Mandatory unless " + promptArgument + " is set." : "")
+						+ " Use file:<path> to read it from the first line of a file."));
+		registerParameter(new Parameter(promptArgument, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
+				ParameterMode.PASSWORD, "Set this flag to be prompted for the " + name + "."));
+		secretParameters.add(new SecretParameter(argument, promptArgument, mandatory));
+	}
+
+	/**
+	 * Resolves each registered secret to its value and stores it under its argument in <code>remaining</code>.
+	 *
+	 * @return false if a secret was given both ways, a mandatory one is missing, or it could not be read (the error
+	 *         has been logged)
+	 */
+	private boolean readSecretParameters(final ParameterContainer parameters, final ParameterContainer remaining) {
+		for (final SecretParameter secret : secretParameters) {
+			final boolean given = parameters.containsKey(secret.argument());
+			final boolean prompt = parameters.containsKey(secret.promptArgument());
+			if (given && prompt) {
+				getLogger().error("Can't define both " + secret.argument() + " and specify a prompt ("
+						+ secret.promptArgument() + ").");
+				return false;
+			}
+			if (!given && !prompt) {
+				if (secret.mandatory()) {
+					getLogger().error("You must specify either " + secret.argument() + " or " + secret.promptArgument() + ".");
+					return false;
+				}
+				continue;
+			}
+			final String value = given ? readPassword(parameters.get(secret.argument()))
+					: parameters.get(secret.promptArgument());
+			if (value == null) {
+				return false;
+			}
+			if (value.isEmpty()) {
+				getLogger().error("The value for " + secret.argument() + " can not be empty.");
+				return false;
+			}
+			remaining.remove(secret.promptArgument());
+			remaining.put(secret.argument(), value, false);
+		}
+		return true;
+	}
+
+	/**
+	 * Registers the {@value #JSON_ARG} flag, which tells the command to print the raw JSON response instead of its
+	 * readable output. Call this from the initializer of commands that support it, and check {@link #isJsonOutput()}.
+	 */
+	protected void registerJsonOutputParameter() {
+		registerParameter(new Parameter(JSON_ARG, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.FLAG,
+				"Set this flag to print the raw JSON response from EJBCA instead of the readable output."));
+		jsonOutputRegistered = true;
+	}
+
+	/**
+	 * Registers the {@value #DESTINATION_ARG} option for commands that write files. Call this from the command's
+	 * initializer and write files with {@link #writeToDestination(String, byte[])}.
+	 */
+	protected void registerDestinationParameter() {
+		registerParameter(new Parameter(DESTINATION_ARG, "directory", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
+				ParameterMode.ARGUMENT,
+				"Destination directory. Optional, present working directory will be used if left out."));
+		destinationRegistered = true;
+	}
+
+	/**
+	 * @return false if the destination directory is not a writable directory (the error has been logged)
+	 */
+	private boolean readOutputParameters(final ParameterContainer parameters, final ParameterContainer remaining) {
+		if (jsonOutputRegistered) {
+			jsonOutput = parameters.containsKey(JSON_ARG);
+			remaining.remove(JSON_ARG);
+		}
+		if (destinationRegistered) {
+			final String directoryName = parameters.containsKey(DESTINATION_ARG) ? parameters.get(DESTINATION_ARG)
+					: System.getProperty("user.dir");
+			destinationDirectory = new File(directoryName);
+			if (!destinationDirectory.isDirectory() || !destinationDirectory.canWrite()) {
+				getLogger().error("Directory " + directoryName + " was not a directory, or could not be written to.");
+				return false;
+			}
+			remaining.remove(DESTINATION_ARG);
+		}
+		return true;
+	}
+
+	/** @return true if {@value #JSON_ARG} was given */
+	protected boolean isJsonOutput() {
+		return jsonOutput;
+	}
+
+	/**
+	 * Writes a file to the destination directory, replacing any existing file with the same name. Characters that
+	 * are not safe in a file name, including path separators, are replaced with '_', so a name taken from a DN or a
+	 * server response can not write outside the destination directory.
+	 *
+	 * @param fileName the file name, for example a CA name with an extension
+	 * @return the file that was written
+	 */
+	protected File writeToDestination(final String fileName, final byte[] content) throws IOException {
+		if (!destinationRegistered) {
+			throw new IllegalStateException("registerDestinationParameter() was not called.");
+		}
+		final File file = new File(destinationDirectory, toSafeFileName(fileName));
+		Files.write(file.toPath(), content);
+		return file;
+	}
+
+	/**
+	 * Replaces every character except letters, digits, space and <code>.,=_-+</code> with '_', and a name made only of
+	 * dots (such as "..") with underscores.
+	 */
+	static String toSafeFileName(final String fileName) {
+		final String safe = fileName.replaceAll("[^\\p{L}\\p{N} .,=_+-]", "_");
+		return safe.matches("\\.*") ? safe.replace('.', '_') : safe;
+	}
+
+	/**
+	 * Encodes a value for use as one segment of a URL path, such as a CA name or DN. Every byte of the UTF-8 encoding
+	 * except the RFC 3986 unreserved characters (letters, digits and <code>-._~</code>) is percent-encoded, so a space
+	 * becomes <code>%20</code> and a '/' can not split the segment. This differs from {@link java.net.URLEncoder}, which
+	 * does form encoding and turns a space into '+', which JAX-RS reads as a literal '+' in a path.
+	 */
+	public static String encodePathSegment(final String value) {
+		final StringBuilder encoded = new StringBuilder();
+		for (final byte b : value.getBytes(StandardCharsets.UTF_8)) {
+			final char c = (char) (b & 0xFF);
+			if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'
+					|| c == '_' || c == '~') {
+				encoded.append(c);
+			} else {
+				encoded.append('%').append(Character.toUpperCase(Character.forDigit((c >> 4) & 0xF, 16)))
+						.append(Character.toUpperCase(Character.forDigit(c & 0xF, 16)));
+			}
+		}
+		return encoded.toString();
+	}
+
+	/**
+	 * Sends a GET request.
+	 *
+	 * @param path the path relative to {@value #API_ROOT}, for example "/v1/ca/" + encodePathSegment(name) +
+	 *        "/status". Encode path segments with {@link #encodePathSegment(String)}.
+	 * @return the response, whatever its status code
+	 * @throws RestCallException if the request could not be made (the error has not been logged)
+	 */
+	protected RestResponse get(final String path) throws RestCallException {
+		return send(new HttpGet(toUrl(path)));
+	}
+
+	/**
+	 * Sends a POST request.
+	 *
+	 * @param path see {@link #get(String)}
+	 * @param body the JSON body, or null to send none
+	 * @see #get(String)
+	 */
+	protected RestResponse post(final String path, final JsonElement body) throws RestCallException {
+		return send(withBody(new HttpPost(toUrl(path)), body));
+	}
+
+	/**
+	 * Sends a PUT request.
+	 *
+	 * @param path see {@link #get(String)}
+	 * @param body the JSON body, or null to send none
+	 * @see #get(String)
+	 */
+	protected RestResponse put(final String path, final JsonElement body) throws RestCallException {
+		return send(withBody(new HttpPut(toUrl(path)), body));
+	}
+
+	/**
+	 * Sends a DELETE request.
+	 *
+	 * @see #get(String)
+	 */
+	protected RestResponse delete(final String path) throws RestCallException {
+		return send(new HttpDelete(toUrl(path)));
+	}
+
+	/**
+	 * Logs why a request failed, with EJBCA's error message if there is one.
+	 *
+	 * @return {@link CommandResult#FUNCTIONAL_FAILURE}, so a command can <code>return reportFailure(response)</code>
+	 */
+	protected CommandResult reportFailure(final RestResponse response) {
+		getLogger().error("EJBCA returned HTTP status " + response.getStatusCode() + ": " + response.getErrorMessage());
+		return CommandResult.FUNCTIONAL_FAILURE;
+	}
+
+	private String toUrl(final String path) {
+		if (!path.startsWith("/")) {
+			throw new IllegalArgumentException("The path must start with '/': " + path);
+		}
+		return "https://" + hostname + API_ROOT + path;
+	}
+
+	private static HttpRequestBase withBody(final HttpEntityEnclosingRequestBase request, final JsonElement body) {
+		if (body != null) {
+			request.setEntity(new StringEntity(body.toString(), ContentType.APPLICATION_JSON));
+		}
+		return request;
+	}
+
+	/**
+	 * Sends a request and reads the whole response as bytes, closing the connection before returning. No Accept
+	 * header is sent, so endpoints that produce binary content (application/octet-stream, application/zip) work as
+	 * well as the JSON ones.
+	 */
+	private RestResponse send(final HttpRequestBase request) throws RestCallException {
+		try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(getSslContext()).build();
+				CloseableHttpResponse response = httpClient.execute(request)) {
+			final HttpEntity entity = response.getEntity();
+			final byte[] body = entity == null ? null : EntityUtils.toByteArray(entity);
+			return new RestResponse(response.getStatusLine().getStatusCode(), body);
+		} catch (SSLException e) {
+			throw new RestCallException(describeTlsFailure(e), e);
+		} catch (IOException | GeneralSecurityException e) {
+			throw new RestCallException("Could not perform the request to " + hostname + ": " + e.getMessage(), e);
+		}
+	}
+
+	/** Explains a failed TLS connection, with a hint about the option that most likely fixes it. */
+	private String describeTlsFailure(final SSLException e) {
+		if (e instanceof SSLPeerUnverifiedException) {
+			return "TLS connection to " + hostname + " failed: " + e.getMessage() + ". " + HOSTNAME_ARG
+					+ " must match a name in the server's TLS certificate.";
+		}
+		return "TLS connection to " + hostname + " failed: " + e.getMessage()
+				+ ". If the server's TLS certificate is not trusted, use " + TRUSTSTORE_FILE_ARG + " or "
+				+ TRUST_AUTHENTICATION_KEYSTORE_CHAIN_ARG + " to trust its issuing CA, or " + INSECURE_ARG
+				+ " (insecure, only for testing).";
 	}
 
 	/**
@@ -366,15 +670,8 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		final CloseableHttpClient httpClient = builder.setSSLContext(sslContext).build();
 		try {
 			return httpClient.execute(request);
-		} catch (SSLPeerUnverifiedException e) {
-			getLogger().error("TLS connection to " + hostname + " failed: " + e.getMessage() + ". " + HOSTNAME_ARG
-					+ " must match a name in the server's TLS certificate.");
-			throw e;
 		} catch (SSLException e) {
-			getLogger().error("TLS connection to " + hostname + " failed: " + e.getMessage()
-					+ ". If the server's TLS certificate is not trusted, use " + TRUSTSTORE_FILE_ARG + " or "
-					+ TRUST_AUTHENTICATION_KEYSTORE_CHAIN_ARG + " to trust its issuing CA, or " + INSECURE_ARG
-					+ " (insecure, only for testing).");
+			getLogger().error(describeTlsFailure(e));
 			throw e;
 		}
 	}
