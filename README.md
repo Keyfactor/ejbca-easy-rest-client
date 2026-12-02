@@ -22,7 +22,7 @@ java -jar build/erce-x.y.x.jar --help
 An example command can looks like:
 
 ```
-java -jar build/erce-2.2.1.jar enroll genkeys --authkeystore /opt/ejbca/p12/superadmin.p12 --authkeystorepass **** --trust-authkeystore-chain --endentityprofile "Server" --certificateprofile "Server" --ca ServerCA --subjectaltname "dnsName=test-erces-01.test"  --hostname localhost --destination ./certs --subjectdn "C=SE,O=Keyfactor Community,CN=test-erces-01.test" --username test-erces-01.test -p --keyalg EC --keyspec P-256 --verbose
+java -jar build/erce-2.3.0.jar enroll genkeys --authkeystore /opt/ejbca/p12/superadmin.p12 --authkeystorepass **** --trust-authkeystore-chain --endentityprofile "Server" --certificateprofile "Server" --ca ServerCA --subjectaltname "dnsName=test-erces-01.test"  --hostname localhost --destination ./certs --subjectdn "C=SE,O=Keyfactor Community,CN=test-erces-01.test" --username test-erces-01.test -p --keyalg EC --keyspec P-256 --verbose
 ```
 
 ### TLS verification
@@ -40,7 +40,7 @@ Erce verifies the EJBCA server's TLS certificate, and the hostname given with `-
 Many EJBCA servers use a certificate from a private CA such as the ManagementCA. Such a CA is not in the JVM's default trust store, so with no option the connection fails. To fix it, use `--trust-authkeystore-chain`, or export the CA certificate in PEM format (it can be downloaded from *CA Functions* in the EJBCA admin UI) and pass it with `--truststore`:
 
 ```
-java -jar build/erce-2.2.1.jar status --authkeystore /path/to/admin.p12 --authkeystorepass **** --truststore /path/to/ManagementCA.pem --hostname ejbca.example.com:8443
+java -jar build/erce-2.3.0.jar status --authkeystore /path/to/admin.p12 --authkeystorepass **** --truststore /path/to/ManagementCA.pem --hostname ejbca.example.com:8443
 ```
 
 `--insecure` turns off verification of the server's certificate chain: any certificate is accepted (the hostname is still checked). Anyone on the network path can then read and change everything Erce sends and receives. Use it only for testing. A warning is printed on every run, and `--insecure` can't be combined with the other options.
@@ -58,17 +58,31 @@ java -jar build/erce-2.2.1.jar status --authkeystore /path/to/admin.p12 --authke
   - /v1/ca/{issuer_dn}/createcrl
 - v1/certificate
   - v1/certificate/pkcs10enroll
+  - v1/certificate/enroll (`certificate enroll`)
+  - v1/certificate/certificaterequest (`certificate request`)
+  - v1/certificate/enrollkeystore (`certificate enrollkeystore`)
+  - v1/certificate/{request_id}/finalize (`certificate finalize`)
+  - v1/certificate/{issuer_dn}/{certificate_serial_number}/revocationstatus (`certificate revocationstatus`)
   - v1/certificate/{issuer_dn}/{certificate_serial_number}/revoke
+  - v1/certificate/expire (`certificate expiring`)
 - v2/certificate
   - v2/certificate/count
+  - v2/certificate/search (`certificate search`)
+  - v2/certificate/profile/{profile_name} (`certificate profile`)
+  - v2/certificate/{issuer_dn}/{certificate_serial_number}/keyrecover (`certificate keyrecover`)
+  - v2/certificate/{issuer_dn}/keyimport (`certificate keyimport`)
+  - v2/certificate/import (`certificate import`)
+  - v2/certificate/enrollcompositekem (`certificate enrollcompositekem`)
 - v1/configdump
+
+Where EJBCA has an endpoint in both v1 and v2, such as certificate search, Erce uses only the v2 one.
 
 ### Status
 
 `status` checks one REST resource and prints its status, the REST resource version and the EJBCA version. Choose the resource with `--resource`. Without it, `v2/certificate` is checked, as before 2.2.0:
 
 ```
-java -jar build/erce-2.2.1.jar status --resource v1/cryptotoken --authkeystore /path/to/admin.p12 --authkeystorepass **** --truststore /path/to/ManagementCA.pem --hostname ejbca.example.com:8443
+java -jar build/erce-2.3.0.jar status --resource v1/cryptotoken --authkeystore /path/to/admin.p12 --authkeystorepass **** --truststore /path/to/ManagementCA.pem --hostname ejbca.example.com:8443
 ```
 
 The resources are `v1/acme`, `v1/approval`, `v1/ca`, `v1/ca_management`, `v1/certificate`, `v2/certificate`, `v1/coap`, `v1/configdump`, `v1/cryptotoken`, `v1/endentity`, `v2/endentity` and `v1/ssh`. Which ones a server has depends on the EJBCA edition and which REST resources are enabled. If the resource is not available, `status` prints EJBCA's error and exits with a non-zero code. Add `--json` to print EJBCA's raw JSON response instead.
@@ -80,7 +94,38 @@ The resources are `v1/acme`, `v1/approval`, `v1/ca`, `v1/ca_management`, `v1/cer
 `ca downloadcrl` writes the latest CRL of a CA, in DER format, to `<issuer DN>.crl` in `--destination` (the current directory if left out). In the file name, every character except letters, digits, spaces and `. , = _ + -` is replaced with `_`, so the file is always written inside the destination directory. For example, `--issuerdn "CN=Example CA,O=AT&T,C=SE"` gives `CN=Example CA,O=AT_T,C=SE.crl`.
 
 > **Changed in 2.2.0:** earlier versions used the issuer DN as the file name unchanged, so a DN containing `/` or `..` could write outside `--destination`, and DNs with characters such as `&`, `(` or `'` now give a different file name.
- 
+
+### Certificates
+
+The `certificate` commands cover the v1 and v2 certificate REST resources. Run `java -jar build/erce-2.3.0.jar certificate <command> --help` for all options of a command.
+
+| Command | What it does |
+|---|---|
+| `certificate enroll` | Enroll with your own certificate request (`--requestfile`), creating the end entity if it does not exist |
+| `certificate request` | Enroll an existing end entity with your own certificate request |
+| `certificate enrollkeystore` | Have EJBCA generate the keys and a keystore for an existing end entity |
+| `certificate enrollcompositekem` | Enroll an existing end entity for a composite ML-KEM certificate from separate ML-KEM and traditional public keys |
+| `certificate finalize` | Finalize an enrollment after its approval request (`--requestid`) has been approved |
+| `certificate revocationstatus` | Check whether a certificate is revoked |
+| `certificate expiring` | List the certificates that expire within `--days` days |
+| `certificate search` | Search for certificates by username, subject, CA, profile, status or dates |
+| `certificate profile` | Show what a certificate profile allows |
+| `certificate keyrecover` | Mark a certificate for key recovery |
+| `certificate keyimport` | Import a PKCS#12 keystore, so that a CA takes over management of its key |
+| `certificate import` | Import an already issued certificate, as `ca importcert` in the EJBCA CLI does |
+
+For example, to enroll an existing end entity with a CSR:
+
+```
+java -jar build/erce-2.3.0.jar certificate request --requestfile ./server.csr --username server01 -p --ca ServerCA --includechain --destination ./certs --authkeystore /path/to/admin.p12 --authkeystorepass **** --truststore /path/to/ManagementCA.pem --hostname ejbca.example.com:8443
+```
+
+The enrollment commands write the certificate to `<username>.pem` (`certificate finalize` uses `request-<request ID>`), PKCS#7 to `.p7b`, and keystores to `.p12`, `.jks` or `.bcfks` in `--destination`. With `--includechain`, or for keystores, the CA chain goes to `<username>-chain.pem`. Files with a private key are created readable only by their owner, where the file system supports POSIX permissions.
+
+`search` sends one criterion per option, and a certificate must match all of them. EJBCA allows only one of `--query`, `--username`, `--subjectdn`, `--subjectaltname` and `--serialnumber` in a search. When a page is full, the output says which `--page` to ask for next.
+
+`revocationstatus` and `keyrecover` choose the certificate with `--issuer` and `--serialnumber`, or with `--certificate` and a PEM file. `search`, `expiring`, `revocationstatus`, `profile`, `import` and `keyimport` print readable output; add `--json` for EJBCA's raw response. `import` and `keyimport` handle one certificate or keystore per run, and exit with a non-zero code if EJBCA could not import it.
+
 ### Additional Commands
 
 #### X509 Stress Test
@@ -89,7 +134,7 @@ The X509 stress test command performs multi-threaded certificate issuance testin
 
 **Basic Usage:**
 ```bash
-java -jar build/erce-2.2.1.jar stress \
+java -jar build/erce-2.3.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
   --truststore /path/to/ManagementCA.pem \
@@ -105,7 +150,7 @@ java -jar build/erce-2.2.1.jar stress \
 
 *Custom Subject DN and SAN:*
 ```bash
-java -jar build/erce-2.2.1.jar stress \
+java -jar build/erce-2.3.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
   --truststore /path/to/ManagementCA.pem \
@@ -121,7 +166,7 @@ java -jar build/erce-2.2.1.jar stress \
 
 *Certificate History Testing (multiple certs per entity):*
 ```bash
-java -jar build/erce-2.2.1.jar stress \
+java -jar build/erce-2.3.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
   --truststore /path/to/ManagementCA.pem \
@@ -136,7 +181,7 @@ java -jar build/erce-2.2.1.jar stress \
 
 *Revocation Testing:*
 ```bash
-java -jar build/erce-2.2.1.jar stress \
+java -jar build/erce-2.3.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
   --truststore /path/to/ManagementCA.pem \
@@ -152,7 +197,7 @@ java -jar build/erce-2.2.1.jar stress \
 
 *Bulk Revocation from File:*
 ```bash
-java -jar build/erce-2.2.1.jar stress \
+java -jar build/erce-2.3.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
   --truststore /path/to/ManagementCA.pem \
@@ -163,7 +208,7 @@ java -jar build/erce-2.2.1.jar stress \
 
 *Progress Tracking and CSV Output:*
 ```bash
-java -jar build/erce-2.2.1.jar stress \
+java -jar build/erce-2.3.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
   --truststore /path/to/ManagementCA.pem \
@@ -184,7 +229,7 @@ The OCSP stress test command performs multi-threaded OCSP status lookups to test
 
 **Basic Usage:**
 ```bash
-java -jar build/erce-2.2.1.jar ocspstress \
+java -jar build/erce-2.3.0.jar ocspstress \
   --ocspurl "http://ejbca.example.com:8080/ejbca/publicweb/status/ocsp" \
   --ocspsnfile serial_numbers.txt \
   --cacertfile ca.pem \
@@ -211,7 +256,7 @@ Or use the pipe-delimited format from `--savecerts`:
 
 *Time-Limited Test with Random Wait:*
 ```bash
-java -jar build/erce-2.2.1.jar ocspstress \
+java -jar build/erce-2.3.0.jar ocspstress \
   --ocspurl "http://ejbca.example.com:8080/ocsp" \
   --ocspsnfile serial_numbers.txt \
   --cacertfile ca.pem \
@@ -223,7 +268,7 @@ java -jar build/erce-2.2.1.jar ocspstress \
 
 *GET Requests (instead of POST):*
 ```bash
-java -jar build/erce-2.2.1.jar ocspstress \
+java -jar build/erce-2.3.0.jar ocspstress \
   --ocspurl "http://ejbca.example.com:8080/ocsp" \
   --ocspsnfile serial_numbers.txt \
   --cacertfile ca.pem \
@@ -234,7 +279,7 @@ java -jar build/erce-2.2.1.jar ocspstress \
 
 *Save Debug Requests and Responses:*
 ```bash
-java -jar build/erce-2.2.1.jar ocspstress \
+java -jar build/erce-2.3.0.jar ocspstress \
   --ocspurl "http://ejbca.example.com:8080/ocsp" \
   --ocspsnfile serial_numbers.txt \
   --cacertfile ca.pem \
@@ -245,7 +290,7 @@ java -jar build/erce-2.2.1.jar ocspstress \
 
 *Progress Tracking and Markdown Output:*
 ```bash
-java -jar build/erce-2.2.1.jar ocspstress \
+java -jar build/erce-2.3.0.jar ocspstress \
   --ocspurl "http://ejbca.example.com:8080/ocsp" \
   --ocspsnfile serial_numbers.txt \
   --cacertfile ca.pem \
@@ -260,7 +305,7 @@ java -jar build/erce-2.2.1.jar ocspstress \
 **Integrated Workflow (X509 + OCSP):**
 ```bash
 # Step 1: Issue certificates and save for OCSP testing
-java -jar build/erce-2.2.1.jar stress \
+java -jar build/erce-2.3.0.jar stress \
   --authkeystore /path/to/admin.p12 \
   --authkeystorepass password \
   --truststore /path/to/ManagementCA.pem \
@@ -273,7 +318,7 @@ java -jar build/erce-2.2.1.jar stress \
   --savecerts issued_certs.txt
 
 # Step 2: Run OCSP stress test on issued certificates
-java -jar build/erce-2.2.1.jar ocspstress \
+java -jar build/erce-2.3.0.jar ocspstress \
   --ocspurl "http://ejbca.example.com:8080/ocsp" \
   --ocspsnfile issued_certs.txt \
   --cacertfile myca.pem \
