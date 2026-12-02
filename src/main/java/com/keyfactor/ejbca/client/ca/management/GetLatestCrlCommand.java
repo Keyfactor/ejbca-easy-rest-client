@@ -13,7 +13,6 @@
 package com.keyfactor.ejbca.client.ca.management;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
@@ -51,15 +50,13 @@ public class GetLatestCrlCommand extends CaCommandBase {
 	private static final Logger log = Logger.getLogger(GetLatestCrlCommand.class);
 
 	private static final String ISSUER_DN_ARG = "--issuerdn";
-	private static final String DESTINATION_ARG = "--destination";
 	private static final String DELTA_ARG = "--delta";
 	private static final String INDEX_ARG = "--index";
 
 	{
 		registerParameter(new Parameter(ISSUER_DN_ARG, "Issuer Dn", MandatoryMode.MANDATORY, StandaloneMode.FORBID,
 				ParameterMode.ARGUMENT, "The Subject DN of the sought CA."));
-		registerParameter(new Parameter(DESTINATION_ARG, "directory", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
-				ParameterMode.ARGUMENT, "Destination directory. Optional, present working directory will be used if left out."));
+		registerDestinationParameter();
 		registerParameter(new Parameter(DELTA_ARG, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
 				ParameterMode.FLAG, "Set this flag to retrieve the latest Delta CRL"));
 		registerParameter(new Parameter(INDEX_ARG, "number", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
@@ -71,19 +68,6 @@ public class GetLatestCrlCommand extends CaCommandBase {
 		final String subjectDn = parameters.get(ISSUER_DN_ARG);
 		String restUrl = "https://" + getHostname() +
                 COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX;
-		
-		final File destination;	
-		if (parameters.containsKey(DESTINATION_ARG)) {
-			final String destinationDirName = parameters.get(DESTINATION_ARG);
-			destination = new File(destinationDirName);
-			if (!destination.isDirectory() || !destination.canWrite()) {
-				getLogger()
-						.error("Directory " + destinationDirName + " was not a directory, or could not be written to.");
-				return CommandResult.CLI_FAILURE;
-			}
-		} else {
-			destination = new File(System.getProperty("user.dir"));
-		}
 		
 		final boolean delta = parameters.containsKey(DELTA_ARG);
 		
@@ -114,16 +98,16 @@ public class GetLatestCrlCommand extends CaCommandBase {
 					final String crlString = JsonUtil.getString(actualJsonObject, "crl");
                     assert format != null;
                     if(format.equals("DER")) {
-						File crlFile = new File(destination, subjectDn + ".crl");
-						// Write the resulting cert to file
+						// The issuer DN is user input, so writeToDestination makes it a safe file name inside the
+						// destination directory
+						final String crlFileName = subjectDn + ".crl";
+						final File crlFile;
 						try {
-							FileOutputStream fos = new FileOutputStream(crlFile);
                             assert crlString != null;
-                            fos.write(Base64.decode(crlString.getBytes()));
-							fos.close();
+							crlFile = writeToDestination(crlFileName, Base64.decode(crlString.getBytes()));
 						} catch (IOException e) {
 							getLogger().error(
-									"Could not write to CRL file " + crlFile + ". " + e.getMessage());
+									"Could not write to CRL file " + crlFileName + ". " + e.getMessage());
 							return CommandResult.FUNCTIONAL_FAILURE;
 						}
 						getLogger().info("CRL written to file '" + crlFile + "'");
@@ -161,7 +145,8 @@ public class GetLatestCrlCommand extends CaCommandBase {
 
 	@Override
 	public String getFullHelpText() {
-		return getCommandDescription();
+		return getCommandDescription() + " The CRL is written in DER format to <issuer DN>.crl in the destination "
+				+ "directory. " + SAFE_FILE_NAME_HELP;
 	}
 
 	@Override
