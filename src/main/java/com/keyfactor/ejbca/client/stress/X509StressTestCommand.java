@@ -1084,8 +1084,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 
 	private void revokeCertificate(X509Certificate certificate, String issuerDn, String serialNumber, boolean backdateRevocation, int threadId, int iteration, String cnInfo, List<String> failures) {
 		try {
-			// Escape invalid URL characters
-			issuerDn = escapeInvalidUrlCharacters(issuerDn);
+			issuerDn = encodePathSegment(issuerDn);
 
 			// Build revocation URL
 			StringBuilder urlBuilder = new StringBuilder()
@@ -1103,7 +1102,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			if (backdateRevocation) {
 				// Use the certificate's notBefore date for backdated revocation
 				OffsetDateTime date = certificate.getNotBefore().toInstant().atOffset(java.time.ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
-				String revocationDate = escapeInvalidUrlCharacters(date.toString());
+				String revocationDate = encodePathSegment(date.toString());
 				urlBuilder.append("&date=").append(revocationDate);
 			}
 
@@ -1143,10 +1142,6 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 				totalFailedRevocations++;
 			}
 		}
-	}
-
-	private String escapeInvalidUrlCharacters(final String urlElement) {
-		return urlElement.replace(" ", "%20").replace("+", "%2b");
 	}
 
 	/**
@@ -1449,7 +1444,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 
 				for (int i = 0; i < threadCerts.size(); i++) {
 					CertificateInfo cert = threadCerts.get(i);
-					String issuerDnEscaped = escapeInvalidUrlCharacters(cert.issuerDn);
+					String issuerDnEscaped = encodePathSegment(cert.issuerDn);
 
 					// Build revocation URL
 					StringBuilder urlBuilder = new StringBuilder()
@@ -1464,7 +1459,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 						// For bulk revocation, we don't have the certificate's notBefore date
 						// So we'll use current time if backdating is requested (user should handle this carefully)
 						OffsetDateTime date = OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS);
-						String dateStr = escapeInvalidUrlCharacters(date.toString());
+						String dateStr = encodePathSegment(date.toString());
 						urlBuilder.append("&date=").append(dateStr);
 					}
 

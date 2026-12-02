@@ -13,24 +13,11 @@
 package com.keyfactor.ejbca.client;
 
 import java.io.FileNotFoundException;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
-import java.time.OffsetDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 
-import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpPut;
-import org.apache.http.entity.StringEntity;
 import org.apache.log4j.Logger;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -50,10 +37,10 @@ public class RevokeCommand extends ErceRestCommandBase {
 
 	private static final String REVOCATION_DEFAULT = "UNSPECIFIED";
 
-	private static final String COMMAND_URL_PREFIX = "/ejbca/ejbca-rest-api/v1/certificate/";
+	private static final String COMMAND_URL_PREFIX = "/v1/certificate/";
 	// Structure of URL is going to be prefix/<ISSUER DN>/<SN_IN_HEX>/suffix
 	// e.g.
-	// ejbca/ejbca-rest-api/v1/certificate/{issuer_dn}/{certificate_serial_number}/revoke
+	// /v1/certificate/{issuer_dn}/{certificate_serial_number}/revoke
 	private static final String COMMAND_URL_SUFFIX = "/revoke";
 
 	private static final String ISSUER_ARG = "--issuer";
@@ -115,56 +102,44 @@ public class RevokeCommand extends ErceRestCommandBase {
 			issuerDn = CertTools.getIssuerDN(certificates.get(0));
 		}
 
-		issuerDn = escapeInvalidUrlCharacters(issuerDn);
-
-		String revocationDate = parameters.get(DATE_ARG);
-		// Read date as now if not set
-		if (StringUtils.isBlank(revocationDate)) {
-			OffsetDateTime date = OffsetDateTime.now().truncatedTo(ChronoUnit.SECONDS);
-			revocationDate = date.toString();
-					//date.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-		}
-		revocationDate = escapeInvalidUrlCharacters(revocationDate);
-
 		String revocationReason = parameters.get(REASON_ARG);
 		if (StringUtils.isBlank(revocationReason)) {
 			revocationReason = REVOCATION_DEFAULT;
 		}
-		final String restUrl = "https://" + getHostname() + COMMAND_URL_PREFIX +
-                issuerDn + "/" + serialnumber + COMMAND_URL_SUFFIX + "?reason=" +
-                revocationReason + "&date=" + revocationDate;
-		final String payload;
+		final String path = buildPath(issuerDn, serialnumber, revocationReason, parameters.get(DATE_ARG));
+		final RestResponse response;
 		try {
-			// Construct the parameter payload
-			payload = new JsonObject().toString();
-			final HttpPut request = new HttpPut(restUrl);
-			request.setEntity(new StringEntity(payload));
-			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
-				final InputStream entityContent = response.getEntity().getContent();
-				String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
-				switch (response.getStatusLine().getStatusCode()) {
-				case 404:
-					log.error("Return code was: 404: " + responseString);
-					break;
-				case 200:
-				case 201:
-					log.info("Certificate with serial number " + serialnumber + " from issuer " + issuerDn
-							+ " was succesfully revoked.");
-					break;
-				default:
-					log.error("Return code was: " + response.getStatusLine().getStatusCode() + ": " + responseString);
-					break;
-				}
-			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-					| KeyStoreException e) {
-				log.error("Could not perform request: " + e.getMessage());
-				return CommandResult.FUNCTIONAL_FAILURE;
-			}
-		} catch (IOException e) {
-			throw new IllegalStateException("Unknown IOException was caught.", e);
+			response = put(path, new JsonObject());
+		} catch (RestCallException e) {
+			log.error(e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
 		}
-
+		if (!response.isSuccess()) {
+			return reportFailure(response);
+		}
+		log.info("Certificate with serial number " + serialnumber + " from issuer " + issuerDn
+				+ " was succesfully revoked.");
 		return CommandResult.SUCCESS;
+	}
+
+	/**
+	 * Builds the request path. The date is only sent when one was given: a date set by the client is never exactly
+	 * EJBCA's "now", so EJBCA treats it as back-dated, which most certificate profiles do not allow. Without a date,
+	 * EJBCA revokes at its own current time.
+	 *
+	 * @param revocationDate the date given with {@value #DATE_ARG}, or null
+	 */
+	static String buildPath(final String issuerDn, final String serialNumber, final String revocationReason,
+			final String revocationDate) {
+		// encodePathSegment is also used for the query values: it encodes '+' as %2B, where a literal '+' would be
+		// read as a space and a lowercase %2b is rejected by Undertow
+		final StringBuilder path = new StringBuilder(COMMAND_URL_PREFIX).append(encodePathSegment(issuerDn))
+				.append('/').append(encodePathSegment(serialNumber)).append(COMMAND_URL_SUFFIX).append("?reason=")
+				.append(encodePathSegment(revocationReason));
+		if (!StringUtils.isBlank(revocationDate)) {
+			path.append("&date=").append(encodePathSegment(revocationDate));
+		}
+		return path.toString();
 	}
 
 	@Override
@@ -185,10 +160,6 @@ public class RevokeCommand extends ErceRestCommandBase {
 	@Override
 	protected Logger getLogger() {
 		return log;
-	}
-
-	private String escapeInvalidUrlCharacters(final String urlElement) {
-        return urlElement.replace(" ", "%20").replace("+", "%2b");
 	}
 
 }
