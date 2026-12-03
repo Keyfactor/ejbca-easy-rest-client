@@ -29,11 +29,7 @@ import java.util.Locale;
 
 import org.apache.commons.lang3.StringUtils;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
-import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -89,30 +85,6 @@ public abstract class CertificateCommandBase extends ErceRestCommandBase {
 	@Override
 	public String[] getCommandPath() {
 		return new String[] { MAIN_COMMAND };
-	}
-
-	/**
-	 * Registers a mandatory option that takes an argument.
-	 */
-	protected void registerMandatoryArgument(final String argument, final String name, final String description) {
-		registerParameter(new Parameter(argument, name, MandatoryMode.MANDATORY, StandaloneMode.FORBID,
-				ParameterMode.ARGUMENT, description));
-	}
-
-	/**
-	 * Registers an optional option that takes an argument.
-	 */
-	protected void registerOptionalArgument(final String argument, final String name, final String description) {
-		registerParameter(new Parameter(argument, name, MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
-				ParameterMode.ARGUMENT, description));
-	}
-
-	/**
-	 * Registers an optional flag.
-	 */
-	protected void registerFlag(final String argument, final String description) {
-		registerParameter(new Parameter(argument, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.FLAG,
-				description));
 	}
 
 	/**
@@ -261,7 +233,9 @@ public abstract class CertificateCommandBase extends ErceRestCommandBase {
 			if (file == null) {
 				return CommandResult.FUNCTIONAL_FAILURE;
 			}
-			getLogger().info("Certificate with serial number " + JsonUtil.getString(json, "serial_number")
+			// EJBCA leaves out the serial number for a keystore, for example from a finalized P12 enrollment
+			final String serialNumber = JsonUtil.getString(json, "serial_number");
+			getLogger().info((serialNumber == null ? "Certificate" : "Certificate with serial number " + serialNumber)
 					+ " was issued. " + describeFormat(format) + " written to file '" + file + "'.");
 			final List<byte[]> chain = getEncodedList(json, "certificate_chain");
 			if (!chain.isEmpty()) {

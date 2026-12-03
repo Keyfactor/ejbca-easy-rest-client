@@ -130,6 +130,23 @@ public class EnrollmentCommandsUnitTest extends CertificateCommandUnitTestBase {
 	}
 
 	@Test
+	public void keystoreWithoutSerialNumberIsReportedWithoutOne() throws Exception {
+		// EJBCA leaves out serial_number when finalize returns a keystore
+		final byte[] keystore = "not a real keystore".getBytes(StandardCharsets.US_ASCII);
+		server.respondWith(201, "{\"certificate\":\"" + Base64.getEncoder().encodeToString(keystore)
+				+ "\",\"response_format\":\"PKCS12\"}");
+		final Path destination = newDirectory();
+		try (LogCapture log = new LogCapture(FinalizeEnrollmentCommand.class)) {
+			assertEquals(CommandResult.SUCCESS, run(new FinalizeEnrollmentCommand(), "--requestid", "1234",
+					"--responseformat", "P12", "--password", "foo123", "--destination", destination.toString()));
+			assertTrue(log.getOutput().startsWith("Certificate was issued. PKCS12 keystore written to file"),
+					log.getOutput());
+			assertFalse(log.getOutput().contains("null"), log.getOutput());
+		}
+		assertArrayEquals(keystore, Files.readAllBytes(destination.resolve("request-1234.p12")));
+	}
+
+	@Test
 	public void existingKeystoreIsReplacedAndLeftNoTemporaryFile() throws Exception {
 		final byte[] keystore = "the new keystore".getBytes(StandardCharsets.US_ASCII);
 		server.respondWith(201, "{\"certificate\":\"" + Base64.getEncoder().encodeToString(keystore)
@@ -218,9 +235,11 @@ public class EnrollmentCommandsUnitTest extends CertificateCommandUnitTestBase {
 		try (LogCapture log = new LogCapture(FinalizeEnrollmentCommand.class)) {
 			assertEquals(CommandResult.FUNCTIONAL_FAILURE, run(new FinalizeEnrollmentCommand(), "--requestid",
 					"1877991787", "--responseformat", "P12", "--password", "foo123", "--destination", destination.toString()));
-			assertEquals("The request is waiting for approval: Request with Id '1877991787' is still waiting for approval\n"
-					+ "Approval request ID: 1877991787. When it has been approved, run 'certificate finalize --requestid "
-					+ "1877991787' to get the certificate or keystore.\n", log.getOutput());
+			assertEquals("""
+                    The request is waiting for approval: Request with Id '1877991787' is still waiting for approval
+                    Approval request ID: 1877991787. When it has been approved, run 'certificate finalize --requestid \
+                    1877991787' to get the certificate or keystore.
+                    """, log.getOutput());
 		}
 		try (var files = Files.list(destination)) {
 			assertEquals(0, files.count(), "Nothing must be written");

@@ -82,7 +82,9 @@ import com.keyfactor.util.CertTools;
  * {@link #post(String, MultipartEntityBuilder)},
  * {@link #put(String, JsonElement)} and {@link #delete(String)}, and return {@link #reportFailure(RestResponse)} for
  * any response that is not {@link RestResponse#isSuccess()}, so that every failure gives a non-zero exit code. Commands
- * can opt in to shared options with {@link #registerJsonOutputParameter()}, {@link #registerDestinationParameter()} and
+ * register their own options with {@link #registerMandatoryArgument(String, String, String)},
+ * {@link #registerOptionalArgument(String, String, String)} and {@link #registerFlag(String, String)}, and can opt in
+ * to shared options with {@link #registerJsonOutputParameter()}, {@link #registerDestinationParameter()} and
  * {@link #registerSecretParameter(String, String, String, boolean, String)}.
  */
 public abstract class ErceRestCommandBase extends ErceCommandBase {
@@ -244,6 +246,30 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 			return null;
 		}
 		return defensiveCopy;
+	}
+
+	/**
+	 * Registers a mandatory option that takes an argument.
+	 */
+	protected void registerMandatoryArgument(final String argument, final String name, final String description) {
+		registerParameter(new Parameter(argument, name, MandatoryMode.MANDATORY, StandaloneMode.FORBID,
+				ParameterMode.ARGUMENT, description));
+	}
+
+	/**
+	 * Registers an optional option that takes an argument.
+	 */
+	protected void registerOptionalArgument(final String argument, final String name, final String description) {
+		registerParameter(new Parameter(argument, name, MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
+				ParameterMode.ARGUMENT, description));
+	}
+
+	/**
+	 * Registers an optional flag.
+	 */
+	protected void registerFlag(final String argument, final String description) {
+		registerParameter(new Parameter(argument, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.FLAG,
+				description));
 	}
 
 	/**

@@ -1,3 +1,7 @@
+com.keyfactor.ejbca.client.approval.ApprovalStatusCommand
+com.keyfactor.ejbca.client.approval.GetApprovalCommand
+com.keyfactor.ejbca.client.approval.ProcessApprovalCommand
+com.keyfactor.ejbca.client.approval.SearchApprovalsCommand
 com.keyfactor.ejbca.client.ca.management.ActivateCaCommand
 com.keyfactor.ejbca.client.ca.management.CreateCrlCommand
 com.keyfactor.ejbca.client.ca.management.DeactivateCaCommand
