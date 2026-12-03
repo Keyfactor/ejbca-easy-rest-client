@@ -20,6 +20,7 @@ dependencies {
     api(libs.org.bouncycastle.bcpkix.jdk18on)
     api(libs.commons.io.commons.io)
     api(libs.org.apache.httpcomponents.httpclient)
+    api(libs.org.apache.httpcomponents.httpmime)
     api(libs.org.apache.logging.log4j.log4j.core)
     api(libs.org.apache.logging.log4j.log4j.v1.v2.api)
     api(libs.org.apache.commons.commons.lang3)
@@ -74,6 +75,6 @@ tasks.jar {
 }
 
 group = "com.keyfactor"
-version = "2.3.0"
+version = "2.4.0"
 description = "Easy REST Client for EJBCA"
 java.sourceCompatibility = JavaVersion.VERSION_17
