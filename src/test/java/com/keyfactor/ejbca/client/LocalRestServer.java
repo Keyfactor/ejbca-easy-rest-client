@@ -70,7 +70,7 @@ public final class LocalRestServer implements AutoCloseable {
 	private volatile String lastRawQuery;
 	private volatile String lastContentType;
 	private volatile String lastAccept;
-	private volatile String lastBody;
+	private volatile byte[] lastBodyBytes = new byte[0];
 	private final AtomicInteger requestCount = new AtomicInteger();
 
 	/**
@@ -122,7 +122,7 @@ public final class LocalRestServer implements AutoCloseable {
 		lastContentType = exchange.getRequestHeaders().getFirst("Content-Type");
 		lastAccept = exchange.getRequestHeaders().getFirst("Accept");
 		try (InputStream in = exchange.getRequestBody()) {
-			lastBody = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+			lastBodyBytes = in.readAllBytes();
 		}
 		final byte[] body = responseBody;
 		// A length of -1 sends no body, which a 204 requires
@@ -180,8 +180,14 @@ public final class LocalRestServer implements AutoCloseable {
 		return lastAccept;
 	}
 
+	/** @return the body of the last request, decoded as UTF-8 */
 	public String getLastBody() {
-		return lastBody;
+		return new String(lastBodyBytes, StandardCharsets.UTF_8);
+	}
+
+	/** @return the raw body of the last request, for binary content such as a multipart upload */
+	public byte[] getLastBodyBytes() {
+		return lastBodyBytes.clone();
 	}
 
 	@Override

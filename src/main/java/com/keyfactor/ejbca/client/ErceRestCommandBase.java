@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -34,6 +35,8 @@ import java.security.UnrecoverableKeyException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.CertificateParsingException;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -54,6 +57,7 @@ import org.apache.http.client.methods.HttpRequestBase;
 import org.apache.http.conn.ssl.TrustAllStrategy;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
+import org.apache.http.entity.mime.MultipartEntityBuilder;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.ssl.SSLContextBuilder;
@@ -67,6 +71,7 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
 import com.google.gson.JsonElement;
+import com.keyfactor.util.CertTools;
 
 /**
  * Base class for commands that call the EJBCA REST API over mutual TLS. Adds the shared options for the client
@@ -74,6 +79,7 @@ import com.google.gson.JsonElement;
  * HTTP requests from them.
  * <p>
  * New commands send requests with {@link #get(String)}, {@link #post(String, JsonElement)},
+ * {@link #post(String, MultipartEntityBuilder)},
  * {@link #put(String, JsonElement)} and {@link #delete(String)}, and return {@link #reportFailure(RestResponse)} for
  * any response that is not {@link RestResponse#isSuccess()}, so that every failure gives a non-zero exit code. Commands
  * can opt in to shared options with {@link #registerJsonOutputParameter()}, {@link #registerDestinationParameter()} and
@@ -430,6 +436,36 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	}
 
 	/**
+	 * Reads the certificates from a PEM file. The file is read here rather than by
+	 * {@link CertTools#getCertsFromPEM(String, Class)}, which throws an IllegalStateException when the file is missing
+	 * or can not be read, for example because it is a directory.
+	 *
+	 * @return the certificates, at least one, or null if the file can not be read or holds no PEM certificate (the
+	 *         error has been logged)
+	 */
+	protected List<X509Certificate> readPemCertificates(final String certificateFile) {
+		final List<X509Certificate> certificates;
+		try {
+			final byte[] content = Files.readAllBytes(Path.of(certificateFile));
+			certificates = CertTools.getCertsFromPEM(new ByteArrayInputStream(content), X509Certificate.class);
+		} catch (NoSuchFileException e) {
+			getLogger().error("Certificate file " + certificateFile + " was not found.");
+			return null;
+		} catch (IOException e) {
+			getLogger().error("Certificate file " + certificateFile + " can not be read: " + e.getMessage());
+			return null;
+		} catch (CertificateParsingException e) {
+			getLogger().error("Certificate file " + certificateFile + " does not contain a PEM certificate.");
+			return null;
+		}
+		if (certificates.isEmpty()) {
+			getLogger().error("Certificate file " + certificateFile + " does not contain a PEM certificate.");
+			return null;
+		}
+		return certificates;
+	}
+
+	/**
 	 * Sends a GET request.
 	 *
 	 * @param path the path relative to {@value #API_ROOT}, for example "/v1/ca/" + encodePathSegment(name) +
@@ -450,6 +486,19 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	 */
 	protected RestResponse post(final String path, final JsonElement body) throws RestCallException {
 		return send(withBody(new HttpPost(toUrl(path)), body));
+	}
+
+	/**
+	 * Sends a POST request with a <code>multipart/form-data</code> body, for endpoints that take file uploads.
+	 *
+	 * @param path see {@link #get(String)}
+	 * @param form the form parts. The builder sets the Content-Type header, including the boundary.
+	 * @see #get(String)
+	 */
+	protected RestResponse post(final String path, final MultipartEntityBuilder form) throws RestCallException {
+		final HttpPost request = new HttpPost(toUrl(path));
+		request.setEntity(form.build());
+		return send(request);
 	}
 
 	/**

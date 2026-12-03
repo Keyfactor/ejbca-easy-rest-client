@@ -14,7 +14,6 @@ package com.keyfactor.ejbca.client.certificate;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -161,34 +160,6 @@ public abstract class CertificateCommandBase extends ErceRestCommandBase {
 		// If it's a chain, the first certificate is the one that is meant
 		return new CertificateId(CertTools.getIssuerDN(certificates.get(0)),
 				CertTools.getSerialNumberAsString(certificates.get(0)));
-	}
-
-	/**
-	 * Reads the certificates from a PEM file. The file is opened here rather than by
-	 * {@link CertTools#getCertsFromPEM(String, Class)}, which throws an IllegalStateException for a missing file.
-	 *
-	 * @return the certificates, at least one, or null if the file can not be read or holds no PEM certificate (the
-	 *         error has been logged)
-	 */
-	protected List<X509Certificate> readPemCertificates(final String certificateFile) {
-		final List<X509Certificate> certificates;
-		try (InputStream in = Files.newInputStream(Path.of(certificateFile))) {
-			certificates = CertTools.getCertsFromPEM(in, X509Certificate.class);
-		} catch (NoSuchFileException e) {
-			getLogger().error("Certificate file " + certificateFile + " was not found.");
-			return null;
-		} catch (IOException e) {
-			getLogger().error("Certificate file " + certificateFile + " can not be read: " + e.getMessage());
-			return null;
-		} catch (CertificateParsingException e) {
-			getLogger().error("Certificate file " + certificateFile + " does not contain a PEM certificate.");
-			return null;
-		}
-		if (certificates.isEmpty()) {
-			getLogger().error("Certificate file " + certificateFile + " does not contain a PEM certificate.");
-			return null;
-		}
-		return certificates;
 	}
 
 	/**
