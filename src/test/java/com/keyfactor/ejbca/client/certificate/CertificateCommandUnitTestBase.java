@@ -45,8 +45,8 @@ import com.keyfactor.util.CertTools;
 
 /**
  * Shared setup for the tests of the <code>certificate</code> commands: a local HTTPS server that stands in for EJBCA,
- * and test certificates. The <code>ca</code> and <code>system</code> command tests use it as well, so changes here
- * affect them too.
+ * and test certificates. The <code>ca</code>, <code>system</code> and <code>approval</code> command tests use it as
+ * well, so changes here affect them too.
  */
 public abstract class CertificateCommandUnitTestBase {
 
