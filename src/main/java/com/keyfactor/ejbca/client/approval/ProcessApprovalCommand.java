@@ -192,8 +192,10 @@ public class ProcessApprovalCommand extends ApprovalCommandBase {
 					+ "' to see the next step.");
 		}
 		if (FINALIZE_STATUSES.contains(status) && FINALIZE_TYPES.contains(JsonUtil.getString(json, "request_type"))) {
-			log.info("If this was an enrollment or a key recovery, the requester can now run 'certificate finalize "
-					+ REQUEST_ID_ARG + " " + requestId + "' to get the certificate or keystore.");
+			// 'endentity add' and 'edit' make requests of the same types, and need nothing more once approved
+			log.info("If this was a certificate enrollment or a key recovery, the requester can now run 'certificate "
+					+ "finalize " + REQUEST_ID_ARG + " " + requestId + "' to get the certificate or keystore. If it was "
+					+ "made with 'endentity add' or 'endentity edit', EJBCA has made the change and nothing more is needed.");
 		}
 	}
 
