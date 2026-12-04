@@ -29,7 +29,6 @@ dependencies {
     api(libs.jakarta.ws.rs.jakarta.ws.rs.api)
     api(libs.com.keyfactor.keyfactor.commons.cli)
     api(libs.com.keyfactor.x509.common.util)
-    api(libs.com.fasterxml.jackson.core)
     api(libs.com.google.code.gson.gson)
 
     testImplementation(platform(libs.org.junit.junit.bom))
@@ -75,6 +74,6 @@ tasks.jar {
 }
 
 group = "com.keyfactor"
-version = "2.6.0"
+version = "2.7.0"
 description = "Easy REST Client for EJBCA"
 java.sourceCompatibility = JavaVersion.VERSION_17

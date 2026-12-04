@@ -416,7 +416,16 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 			throw new IllegalStateException("registerDestinationParameter() was not called.");
 		}
 		final Path path = new File(destinationDirectory, toSafeFileName(fileName)).toPath();
-		final Path directory = destinationDirectory.toPath();
+		writeSecretFile(path, content);
+		return path.toFile();
+	}
+
+	/**
+	 * Writes a file that holds secrets to the given path, owner-only where the file system supports POSIX permissions,
+	 * as {@link #writeSecretToDestination(String, byte[])} does. For commands where the user names the file itself.
+	 */
+	protected static void writeSecretFile(final Path path, final byte[] content) throws IOException {
+		final Path directory = path.toAbsolutePath().getParent();
 		// The temporary file is created with the restricted permissions, rather than changing them after the content
 		// is written, and in the destination directory, so that the move below can be atomic
 		final Path temporary = path.getFileSystem().supportedFileAttributeViews().contains("posix")
@@ -433,7 +442,6 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		} finally {
 			Files.deleteIfExists(temporary);
 		}
-		return path.toFile();
 	}
 
 	/**
