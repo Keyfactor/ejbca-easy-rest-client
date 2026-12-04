@@ -23,6 +23,10 @@ com.keyfactor.ejbca.client.certificate.KeyImportCommand
 com.keyfactor.ejbca.client.certificate.KeyRecoverCommand
 com.keyfactor.ejbca.client.certificate.RevocationStatusCommand
 com.keyfactor.ejbca.client.certificate.SearchCertificatesCommand
+com.keyfactor.ejbca.client.cryptotoken.ActivateCryptoTokenCommand
+com.keyfactor.ejbca.client.cryptotoken.DeactivateCryptoTokenCommand
+com.keyfactor.ejbca.client.cryptotoken.GenerateKeysCommand
+com.keyfactor.ejbca.client.cryptotoken.RemoveKeysCommand
 com.keyfactor.ejbca.client.configdump.ConfigDumpExportCommand
 com.keyfactor.ejbca.client.configdump.ConfigDumpImportCommand
 com.keyfactor.ejbca.client.endentity.AddEndEntityCommand
