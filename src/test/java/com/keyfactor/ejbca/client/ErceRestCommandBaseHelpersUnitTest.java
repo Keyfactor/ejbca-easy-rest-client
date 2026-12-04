@@ -80,7 +80,11 @@ public class ErceRestCommandBaseHelpersUnitTest {
 			"100%|100%25",
 			"a?b#c|a%3Fb%23c",
 			"Å|%C3%85",
-			"-._~|-._~" })
+			"-._~|-._~",
+			".|%2E",
+			"..|%2E%2E",
+			"...|...",
+			"a.b|a.b" })
 	public void pathSegmentIsPercentEncoded(final String value, final String expected) {
 		assertEquals(expected, ErceRestCommandBase.encodePathSegment(value));
 	}

@@ -333,6 +333,7 @@ public class ApprovalCommandsUnitTest extends CertificateCommandUnitTestBase {
 			final String output = log.getOutput();
 			assertTrue(output.contains("Your approval of approval request 1234 was recorded. Status: EXECUTED"), output);
 			assertTrue(output.contains("certificate finalize --requestid 1234"), output);
+			assertTrue(output.contains("If it was made with 'endentity add' or 'endentity edit', EJBCA has made the change"), output);
 		}
 	}
 

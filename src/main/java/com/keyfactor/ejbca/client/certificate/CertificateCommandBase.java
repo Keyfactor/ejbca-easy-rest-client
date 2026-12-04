@@ -70,8 +70,6 @@ public abstract class CertificateCommandBase extends ErceRestCommandBase {
 	protected static final String DEFAULT_REQUEST_TYPE = "PKCS10";
 
 	private static final String MAIN_COMMAND = "certificate";
-	/** EJBCA answers 202 Accepted, with an approval request ID, when a request needs approval. */
-	private static final int WAITING_FOR_APPROVAL = 202;
 
 	/** A certificate identified by its issuer DN and hex serial number, as in the REST API paths. */
 	protected record CertificateId(String issuerDn, String serialNumber) {
@@ -254,34 +252,14 @@ public abstract class CertificateCommandBase extends ErceRestCommandBase {
 	}
 
 	/**
-	 * @return true if EJBCA answered that the request needs approval: 202 Accepted, with the approval request ID
-	 */
-	protected static boolean isWaitingForApproval(final RestResponse response) {
-		return response.getStatusCode() == WAITING_FOR_APPROVAL;
-	}
-
-	/**
 	 * Logs that a request is waiting for approval, with the approval request ID and how to finalize it. Nothing was
 	 * issued, so this is a functional failure: a script must not carry on as if it got a certificate.
 	 *
 	 * @return {@link CommandResult#FUNCTIONAL_FAILURE}
 	 */
 	protected CommandResult reportWaitingForApproval(final RestResponse response) {
-		String message = null;
-		Long requestId = null;
-		try {
-			final JsonObject json = response.getBodyAsJsonObject();
-			message = JsonUtil.getString(json, "info_message");
-			requestId = JsonUtil.getLong(json, "request_id");
-		} catch (JsonParseException | IllegalStateException | UnsupportedOperationException | NumberFormatException e) {
-			// Reported below without the details
-		}
-		getLogger().error("The request is waiting for approval" + (message == null ? "." : ": " + message));
-		if (requestId != null) {
-			getLogger().error("Approval request ID: " + requestId + ". When it has been approved, run 'certificate "
-					+ "finalize --requestid " + requestId + "' to get the certificate or keystore.");
-		}
-		return CommandResult.FUNCTIONAL_FAILURE;
+		return reportWaitingForApproval(response, requestId -> "When it has been approved, run 'certificate finalize "
+				+ "--requestid " + requestId + "' to get the certificate or keystore.");
 	}
 
 	/**

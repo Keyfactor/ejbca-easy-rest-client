@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.LongFunction;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
@@ -71,6 +72,8 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.keyfactor.util.CertTools;
 
 /**
@@ -112,6 +115,8 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	protected static final String API_ROOT = "/ejbca/ejbca-rest-api";
 
 	private static final String PEM_BEGIN = "-----BEGIN";
+	/** EJBCA answers 202 Accepted, with an approval request ID, when a request needs approval. */
+	private static final int WAITING_FOR_APPROVAL = 202;
 
 	/**
 	 * A secret (password or PIN) that can be given as an argument, read from a file with file:&lt;path&gt;, or
@@ -444,9 +449,15 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	 * Encodes a value for use as one segment of a URL path, such as a CA name or DN. Every byte of the UTF-8 encoding
 	 * except the RFC 3986 unreserved characters (letters, digits and <code>-._~</code>) is percent-encoded, so a space
 	 * becomes <code>%20</code> and a '/' can not split the segment. This differs from {@link java.net.URLEncoder}, which
-	 * does form encoding and turns a space into '+', which JAX-RS reads as a literal '+' in a path.
+	 * does form encoding and turns a space into '+', which JAX-RS reads as a literal '+' in a path. A value of
+	 * <code>.</code> or <code>..</code> is encoded in full, so it is not taken as a dot segment.
 	 */
 	public static String encodePathSegment(final String value) {
+		// "." and ".." would be removed as dot segments, by the HTTP client or the server, and send the request to
+		// another path, so they are encoded in full
+		if (".".equals(value) || "..".equals(value)) {
+			return value.replace(".", "%2E");
+		}
 		final StringBuilder encoded = new StringBuilder();
 		for (final byte b : value.getBytes(StandardCharsets.UTF_8)) {
 			final char c = (char) (b & 0xFF);
@@ -545,6 +556,38 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	 */
 	protected RestResponse delete(final String path) throws RestCallException {
 		return send(new HttpDelete(toUrl(path)));
+	}
+
+	/**
+	 * @return true if EJBCA answered that the request needs approval: 202 Accepted, with the approval request ID. A 202
+	 *         is a 2xx, so check this before {@link RestResponse#isSuccess()}.
+	 */
+	protected static boolean isWaitingForApproval(final RestResponse response) {
+		return response.getStatusCode() == WAITING_FOR_APPROVAL;
+	}
+
+	/**
+	 * Logs that a request is waiting for approval, with the approval request ID and what to do once it is approved.
+	 * Nothing was done yet, so this is a functional failure: a script must not carry on as if the request succeeded.
+	 *
+	 * @param nextStep what to do once the request is approved, given the approval request ID
+	 * @return {@link CommandResult#FUNCTIONAL_FAILURE}
+	 */
+	protected CommandResult reportWaitingForApproval(final RestResponse response, final LongFunction<String> nextStep) {
+		String message = null;
+		Long requestId = null;
+		try {
+			final JsonObject json = response.getBodyAsJsonObject();
+			message = JsonUtil.getString(json, "info_message");
+			requestId = JsonUtil.getLong(json, "request_id");
+		} catch (JsonParseException | IllegalStateException | UnsupportedOperationException | NumberFormatException e) {
+			// Reported below without the details
+		}
+		getLogger().error("The request is waiting for approval" + (message == null ? "." : ": " + message));
+		if (requestId != null) {
+			getLogger().error("Approval request ID: " + requestId + ". " + nextStep.apply(requestId));
+		}
+		return CommandResult.FUNCTIONAL_FAILURE;
 	}
 
 	/**

@@ -25,6 +25,14 @@ com.keyfactor.ejbca.client.certificate.RevocationStatusCommand
 com.keyfactor.ejbca.client.certificate.SearchCertificatesCommand
 com.keyfactor.ejbca.client.configdump.ConfigDumpExportCommand
 com.keyfactor.ejbca.client.configdump.ConfigDumpImportCommand
+com.keyfactor.ejbca.client.endentity.AddEndEntityCommand
+com.keyfactor.ejbca.client.endentity.DeleteEndEntityCommand
+com.keyfactor.ejbca.client.endentity.EditEndEntityCommand
+com.keyfactor.ejbca.client.endentity.EndEntityProfileInfoCommand
+com.keyfactor.ejbca.client.endentity.ListEndEntityProfilesCommand
+com.keyfactor.ejbca.client.endentity.RevokeEndEntityCommand
+com.keyfactor.ejbca.client.endentity.SearchEndEntitiesCommand
+com.keyfactor.ejbca.client.endentity.SetEndEntityStatusCommand
 com.keyfactor.ejbca.client.enroll.EnrollGenKeysCommand
 com.keyfactor.ejbca.client.enroll.EnrollWithKeypairCommand
 com.keyfactor.ejbca.client.stress.X509StressTestCommand
