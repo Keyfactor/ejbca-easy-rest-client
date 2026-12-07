@@ -12,8 +12,6 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client;
 
-import java.io.FileNotFoundException;
-import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.util.List;
 
@@ -78,23 +76,19 @@ public class RevokeCommand extends ErceRestCommandBase {
 		String issuerDn = parameters.get(ISSUER_ARG);
 		String serialnumber = parameters.get(SN_ARG);
 		final String certificateFile = parameters.get(CERTIFICATE_ARG);
-		if ((!StringUtils.isBlank(serialnumber) && !StringUtils.isBlank(issuerDn)) == !StringUtils.isBlank(certificateFile)) {
+		final boolean hasIssuer = !StringUtils.isBlank(issuerDn);
+		final boolean hasSerialNumber = !StringUtils.isBlank(serialnumber);
+		final boolean hasCertificateFile = !StringUtils.isBlank(certificateFile);
+		if (hasCertificateFile && (hasIssuer || hasSerialNumber)) {
 			log.error("Cannot define both (" + SN_ARG + " + " + ISSUER_ARG + ") and " + CERTIFICATE_ARG);
 			return CommandResult.CLI_FAILURE;
-		} else if (StringUtils.isBlank(serialnumber) && StringUtils.isBlank(issuerDn)
-				&& StringUtils.isBlank(certificateFile)) {
-			log.error("One combination of of " + SN_ARG + " and " + CERTIFICATE_ARG + " must be defined.");
+		} else if (!hasCertificateFile && !(hasIssuer && hasSerialNumber)) {
+			log.error("Either " + CERTIFICATE_ARG + ", or both " + ISSUER_ARG + " and " + SN_ARG + ", must be defined.");
 			return CommandResult.CLI_FAILURE;
-		} else if (!StringUtils.isBlank(certificateFile)) {
+		} else if (hasCertificateFile) {
 			// Let's read the SN from the given file.
-			final List<X509Certificate> certificates;
-			try {
-				certificates = CertTools.getCertsFromPEM(certificateFile, X509Certificate.class);
-			} catch (CertificateParsingException e) {
-				log.error("Certificate file " + certificateFile + " does not appear to be a correct certificate.");
-				return CommandResult.CLI_FAILURE;
-			} catch (FileNotFoundException e) {
-				log.error("Certificate file " + certificateFile + " was not found or could not be read.");
+			final List<X509Certificate> certificates = readPemCertificates(certificateFile);
+			if (certificates == null) {
 				return CommandResult.CLI_FAILURE;
 			}
 			// If it's a chain, we just need to use the first cert in the chain.
@@ -113,6 +107,10 @@ public class RevokeCommand extends ErceRestCommandBase {
 		} catch (RestCallException e) {
 			log.error(e.getMessage());
 			return CommandResult.FUNCTIONAL_FAILURE;
+		}
+		if (isWaitingForApproval(response)) {
+			return reportWaitingForApproval(response, requestId -> "The certificate is revoked when the request has "
+					+ "been approved; nothing more needs to be run.");
 		}
 		if (!response.isSuccess()) {
 			return reportFailure(response);

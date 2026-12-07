@@ -69,8 +69,14 @@ public class EnrollWithKeypairCommand extends EnrollCommandBase {
 		FileReader keyReader = new FileReader(filename);
 		try (PemReader pemReader = new PemReader(keyReader)) {
 			PemObject pemObject = pemReader.readPemObject();
-			byte[] content = pemObject.getContent();
-			return KeyTools.getPublicKeyFromBytes(content);
+			if (pemObject == null) {
+				throw new IOException("Public key file " + filename + " is not a PEM file.");
+			}
+			final PublicKey publicKey = KeyTools.getPublicKeyFromBytes(pemObject.getContent());
+			if (publicKey == null) {
+				throw new IOException("Public key file " + filename + " does not contain a public key.");
+			}
+			return publicKey;
 		}
 	}
 
@@ -78,12 +84,20 @@ public class EnrollWithKeypairCommand extends EnrollCommandBase {
 		try (FileReader keyReader = new FileReader(filename)) {
 			try (PEMParser pemParser = new PEMParser(keyReader)) {
 				Object pemObject = pemParser.readObject();
+				if (pemObject == null) {
+					throw new IOException("Private key file " + filename + " is not a PEM file.");
+				}
 				PrivateKeyInfo privateKeyInfo;
 				if (pemObject instanceof PEMKeyPair) {
 					privateKeyInfo = ((PEMKeyPair) pemObject).getPrivateKeyInfo();
 				} else {
 					// PKCS#8 ("PRIVATE KEY"), the only PEM format for e.g. ML-DSA and SLH-DSA keys
-					privateKeyInfo = PrivateKeyInfo.getInstance(pemObject);
+					try {
+						privateKeyInfo = PrivateKeyInfo.getInstance(pemObject);
+					} catch (IllegalArgumentException e) {
+						throw new IOException("Private key file " + filename + " does not contain an unencrypted "
+								+ "private key.", e);
+					}
 				}
 				JcaPEMKeyConverter converter = new JcaPEMKeyConverter().setProvider(BouncyCastleProvider.PROVIDER_NAME);
 				return converter.getPrivateKey(privateKeyInfo);

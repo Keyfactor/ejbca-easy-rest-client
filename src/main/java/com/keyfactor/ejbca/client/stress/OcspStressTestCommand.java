@@ -572,6 +572,11 @@ public class OcspStressTestCommand extends ErceCommandBase {
             }
         }
 
+        // Some failures are expected in a stress test, but a run where no request succeeded has failed
+        if (totalSuccessfulRequests == 0) {
+            log.error("No OCSP request succeeded.");
+            return CommandResult.FUNCTIONAL_FAILURE;
+        }
         return CommandResult.SUCCESS;
     }
 
