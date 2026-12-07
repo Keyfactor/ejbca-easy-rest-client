@@ -1,3 +1,4 @@
+com.keyfactor.ejbca.client.acme.DeleteAcmeAccountsCommand
 com.keyfactor.ejbca.client.approval.ApprovalStatusCommand
 com.keyfactor.ejbca.client.approval.GetApprovalCommand
 com.keyfactor.ejbca.client.approval.ProcessApprovalCommand
@@ -39,6 +40,8 @@ com.keyfactor.ejbca.client.endentity.SearchEndEntitiesCommand
 com.keyfactor.ejbca.client.endentity.SetEndEntityStatusCommand
 com.keyfactor.ejbca.client.enroll.EnrollGenKeysCommand
 com.keyfactor.ejbca.client.enroll.EnrollWithKeypairCommand
+com.keyfactor.ejbca.client.ssh.SshEnrollCommand
+com.keyfactor.ejbca.client.ssh.SshPublicKeyCommand
 com.keyfactor.ejbca.client.stress.X509StressTestCommand
 com.keyfactor.ejbca.client.stress.OcspStressTestCommand
 com.keyfactor.ejbca.client.system.RunServiceCommand
