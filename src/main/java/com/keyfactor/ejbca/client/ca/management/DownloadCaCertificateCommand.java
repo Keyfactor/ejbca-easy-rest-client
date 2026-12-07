@@ -12,25 +12,12 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client.ca.management;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.UnrecoverableKeyException;
-
-import org.apache.commons.io.IOUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
 import org.apache.log4j.Logger;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
-import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
+
+import com.keyfactor.ejbca.client.RestCallException;
+import com.keyfactor.ejbca.client.RestResponse;
 
 /**
  * Allows for the download of a CA certificate chain
@@ -38,52 +25,32 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
 public class DownloadCaCertificateCommand extends CaCommandBase {
 
-	private static final String COMMAND_URL_PREFIX = "/ejbca/ejbca-rest-api/v1/ca/";
-	private static final String COMMAND_URL_POSTFIX = "/certificate/download";
+	private static final String COMMAND_PATH_PREFIX = "/v1/ca/";
+	private static final String COMMAND_PATH_SUFFIX = "/certificate/download";
 
 	private static final Logger log = Logger.getLogger(DownloadCaCertificateCommand.class);
 
 	private static final String SUBJECT_DN_ARG = "--subjectdn";
 
 	{
-		registerParameter(new Parameter(SUBJECT_DN_ARG, "Subject Dn", MandatoryMode.MANDATORY, StandaloneMode.FORBID,
-				ParameterMode.ARGUMENT, "The Subject DN of the sought CA."));
+		registerMandatoryArgument(SUBJECT_DN_ARG, "Subject Dn", "The Subject DN of the sought CA.");
 	}
 
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
 		final String subjectDn = parameters.get(SUBJECT_DN_ARG);
-		final String restUrl = "https://" + getHostname() +
-                COMMAND_URL_PREFIX + URLEncoder.encode(subjectDn, StandardCharsets.UTF_8) + COMMAND_URL_POSTFIX;
-		
-		// Construct the parameter payload
+		final RestResponse response;
 		try {
-			final HttpGet request = new HttpGet(restUrl);			
-			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
-				final InputStream entityContent = response.getEntity().getContent();
-				String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
-				switch (response.getStatusLine().getStatusCode()) {
-				case 404:
-					log.error("Return code was: 404: " + responseString);
-					break;
-				case 200:
-				case 201:
-					log.info("EJBCA returned the following certificate(s):");
-					log.info(responseString);
-					break;
-				default:
-					log.error("Return code was: " + response.getStatusLine().getStatusCode() + ": " + responseString);
-					break;
-				}
-			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-					| KeyStoreException e) {
-				log.error("Could not perform request: " + e.getMessage());
-				return CommandResult.FUNCTIONAL_FAILURE;
-			}
-		} catch (IOException e) {
-			throw new IllegalStateException("Unknown IOException was caught.", e);
+			response = get(COMMAND_PATH_PREFIX + encodePathSegment(subjectDn) + COMMAND_PATH_SUFFIX);
+		} catch (RestCallException e) {
+			log.error(e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
 		}
-
+		if (!response.isSuccess()) {
+			return reportFailure(response);
+		}
+		log.info("EJBCA returned the following certificate(s):");
+		log.info(response.getBody());
 		return CommandResult.SUCCESS;
 	}
 

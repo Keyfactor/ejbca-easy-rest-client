@@ -13,6 +13,8 @@
 package com.keyfactor.ejbca.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -93,6 +95,53 @@ public class RevokeCommandUnitTest {
 	public void notFoundIsFunctionalFailure() {
 		server.respondWith(404, "{\"error_code\":404,\"error_message\":\"Certificate not found\"}");
 		assertEquals(CommandResult.FUNCTIONAL_FAILURE, runRevoke());
+	}
+
+	@Test
+	public void revocationWaitingForApprovalIsFunctionalFailureWithTheRequestId() {
+		server.respondWith(202, "{\"info_message\":\"The request is waiting for approval\",\"request_id\":42}");
+		try (LogCapture log = new LogCapture(RevokeCommand.class)) {
+			assertEquals(CommandResult.FUNCTIONAL_FAILURE, runRevoke());
+			assertTrue(log.getOutput().contains("Approval request ID: 42."), log.getOutput());
+			assertFalse(log.getOutput().contains("succesfully revoked"), log.getOutput());
+		}
+	}
+
+	@Test
+	public void missingCertificateFileIsCliFailureWithoutARequest() {
+		// Before the fix this was an IllegalStateException with a stack trace
+		final int requests = server.getRequestCount();
+		final String missing = tempDir.resolve("missing.pem").toString();
+		try (LogCapture log = new LogCapture(RevokeCommand.class)) {
+			assertEquals(CommandResult.CLI_FAILURE, new RevokeCommand().execute("--authkeystore",
+					server.getClientKeystore(), "--authkeystorepass", LocalRestServer.PASSWORD, "--hostname",
+					server.getHostname(), "--trust-authkeystore-chain", "--certificate", missing));
+			assertEquals("Certificate file " + missing + " was not found.\n", log.getOutput());
+		}
+		assertEquals(requests, server.getRequestCount());
+	}
+
+	@Test
+	public void issuerWithoutSerialNumberIsCliFailureThatNamesBoth() {
+		final int requests = server.getRequestCount();
+		try (LogCapture log = new LogCapture(RevokeCommand.class)) {
+			assertEquals(CommandResult.CLI_FAILURE, new RevokeCommand().execute("--authkeystore",
+					server.getClientKeystore(), "--authkeystorepass", LocalRestServer.PASSWORD, "--hostname",
+					server.getHostname(), "--trust-authkeystore-chain", "--issuer", ISSUER_DN));
+			assertEquals("Either --certificate, or both --issuer and --serialnumber, must be defined.\n",
+					log.getOutput());
+		}
+		assertEquals(requests, server.getRequestCount());
+	}
+
+	@Test
+	public void certificateFileTogetherWithSerialNumberIsCliFailure() {
+		final int requests = server.getRequestCount();
+		try (LogCapture log = new LogCapture(RevokeCommand.class)) {
+			assertEquals(CommandResult.CLI_FAILURE, runRevoke("--certificate", tempDir.resolve("cert.pem").toString()));
+			assertEquals("Cannot define both (--serialnumber + --issuer) and --certificate\n", log.getOutput());
+		}
+		assertEquals(requests, server.getRequestCount());
 	}
 
 	private static CommandResult runRevoke(final String... extraArguments) {

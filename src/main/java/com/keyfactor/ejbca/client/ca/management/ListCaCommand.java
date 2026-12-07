@@ -12,19 +12,9 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client.ca.management;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.UnrecoverableKeyException;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.apache.commons.io.IOUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
 import org.apache.log4j.Logger;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
@@ -33,6 +23,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.keyfactor.ejbca.client.JsonUtil;
+import com.keyfactor.ejbca.client.RestCallException;
+import com.keyfactor.ejbca.client.RestResponse;
 
 /**
  * Lists all available CAs
@@ -40,7 +32,7 @@ import com.keyfactor.ejbca.client.JsonUtil;
 
 public class ListCaCommand extends CaCommandBase {
 
-	private static final String COMMAND_URL= "/ejbca/ejbca-rest-api/v1/ca";
+	private static final String COMMAND_PATH = "/v1/ca";
 
 	private static final Logger log = Logger.getLogger(ListCaCommand.class);
 	
@@ -53,57 +45,45 @@ public class ListCaCommand extends CaCommandBase {
 	
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
-		final String restUrl = "https://" + getHostname() + COMMAND_URL;
+		final RestResponse response;
 		try {
-			final HttpGet request = new HttpGet(restUrl);
-			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
-				final InputStream entityContent = response.getEntity().getContent();
-				String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
-				switch (response.getStatusLine().getStatusCode()) {
-				case 404:
-					log.error("Return code was: 404: " + responseString);
-					break;
-				case 200:
-				case 201:
-					final JsonObject returnObject = JsonUtil.parseObject(responseString);
-					final JsonArray jsonArray = returnObject.getAsJsonArray("certificate_authorities");
-					StringBuilder stringBuilder = new StringBuilder();
-					List<String[]> caContents = new ArrayList<>();
-		            for (final JsonElement caElement : jsonArray) {
-		            	final JsonObject caRow = caElement.getAsJsonObject();
-		            	final String issuerDn = JsonUtil.getString(caRow, ISSUER_DN_LABEL);
-		            	final String subjectDn = JsonUtil.getString(caRow, SUBJECT_DN_LABEL);
-		            	final Long caId = JsonUtil.getLong(caRow, ID_LABEL);
-		            	final String name = JsonUtil.getString(caRow, NAME_LABEL);
-		            	final String expires = JsonUtil.getString(caRow, EXPIRES_LABEL);
-		            	final Boolean isExternal = JsonUtil.getBoolean(caRow, IS_EXTERNAL_LABEL);
-                        assert caId != null;
-                        assert isExternal != null;
-                        caContents.add(new String[]{name, caId.toString(), isExternal.toString(), subjectDn, issuerDn, expires});
-
-		            }
-		            stringBuilder.append(bold("The following CAs are available in the current instance:\n"));
-		            stringBuilder.append(formatTable(1, new String[] { "Name:", "CA ID:", "External", "Subject DN:", "Issuer DN:", "Expires:" }, caContents));
-		            stringBuilder.append("\n");
-					log.info(stringBuilder.toString());
-					
-					break;
-				default:
-					log.error("Return code was: " + response.getStatusLine().getStatusCode() + ": " + responseString);
-					break;
-				}
-			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-					| KeyStoreException | JsonParseException e) {
-				log.error("Could not perform request: " + e.getMessage());
+			response = get(COMMAND_PATH);
+		} catch (RestCallException e) {
+			log.error(e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
+		}
+		if (!response.isSuccess()) {
+			return reportFailure(response);
+		}
+		final List<String[]> caContents = new ArrayList<>();
+		try {
+			final JsonArray jsonArray = response.getBodyAsJsonObject().getAsJsonArray("certificate_authorities");
+			if (jsonArray == null) {
+				log.error("The response from EJBCA does not contain a list of CAs.");
 				return CommandResult.FUNCTIONAL_FAILURE;
 			}
-		} catch (IOException e) {
-			throw new IllegalStateException("Unknown IOException was caught.", e);
+			for (final JsonElement caElement : jsonArray) {
+				final JsonObject caRow = caElement.getAsJsonObject();
+				caContents.add(new String[] { JsonUtil.getString(caRow, NAME_LABEL),
+						String.valueOf(JsonUtil.getLong(caRow, ID_LABEL)),
+						String.valueOf(JsonUtil.getBoolean(caRow, IS_EXTERNAL_LABEL)),
+						JsonUtil.getString(caRow, SUBJECT_DN_LABEL), JsonUtil.getString(caRow, ISSUER_DN_LABEL),
+						JsonUtil.getString(caRow, EXPIRES_LABEL) });
+			}
+		} catch (JsonParseException | IllegalStateException | UnsupportedOperationException | ClassCastException
+				| NumberFormatException e) {
+			log.error("Could not read the response from EJBCA: " + e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
 		}
-
+		final StringBuilder stringBuilder = new StringBuilder();
+		stringBuilder.append(bold("The following CAs are available in the current instance:\n"));
+		stringBuilder.append(formatTable(1,
+				new String[] { "Name:", "CA ID:", "External", "Subject DN:", "Issuer DN:", "Expires:" }, caContents));
+		stringBuilder.append("\n");
+		log.info(stringBuilder.toString());
 		return CommandResult.SUCCESS;
 	}
-	
+
 	@Override
 	public String getMainCommand() {
 		return "listcas";

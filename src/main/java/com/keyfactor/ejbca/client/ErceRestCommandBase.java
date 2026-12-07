@@ -655,14 +655,33 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	 * well as the JSON ones.
 	 */
 	private RestResponse send(final HttpRequestBase request) throws RestCallException {
-		try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(getSslContext()).build();
+		final SSLContext sslContext;
+		try {
+			sslContext = getSslContext();
+		} catch (GeneralSecurityException e) {
+			throw new RestCallException("Could not perform the request to " + hostname + ": " + e.getMessage(), e);
+		}
+		return send(sslContext, request);
+	}
+
+	/**
+	 * Sends a request with a TLS context from {@link #getSslContext()} that the caller keeps, for commands that send
+	 * many requests: building the context takes time, and it is the same for every request and thread. Other commands
+	 * use {@link #get(String)}, {@link #post(String, JsonElement)} and the like.
+	 *
+	 * @param request a request with a complete URL
+	 * @return the response, whatever its status code
+	 * @throws RestCallException if the request could not be made (the error has not been logged)
+	 */
+	protected RestResponse send(final SSLContext sslContext, final HttpRequestBase request) throws RestCallException {
+		try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(sslContext).build();
 				CloseableHttpResponse response = httpClient.execute(request)) {
 			final HttpEntity entity = response.getEntity();
 			final byte[] body = entity == null ? null : EntityUtils.toByteArray(entity);
 			return new RestResponse(response.getStatusLine().getStatusCode(), body);
 		} catch (SSLException e) {
 			throw new RestCallException(describeTlsFailure(e), e);
-		} catch (IOException | GeneralSecurityException e) {
+		} catch (IOException e) {
 			throw new RestCallException("Could not perform the request to " + hostname + ": " + e.getMessage(), e);
 		}
 	}
@@ -849,21 +868,5 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		}
 		// With no trust material loaded, the JVM's default trust store is used
 		return builder.build();
-	}
-
-	protected CloseableHttpResponse performRESTAPIRequest(final SSLContext sslContext, HttpRequestBase request)
-			throws IOException, KeyManagementException, UnrecoverableKeyException, NoSuchAlgorithmException,
-			KeyStoreException {
-		request.setHeader("Content-Type", "application/json");
-		final HttpClientBuilder builder = HttpClientBuilder.create();
-		// sslContext should be pre-created because it takes something like 25ms to
-		// create, and it's the same for every call (and thread for that matter)
-		final CloseableHttpClient httpClient = builder.setSSLContext(sslContext).build();
-		try {
-			return httpClient.execute(request);
-		} catch (SSLException e) {
-			getLogger().error(describeTlsFailure(e));
-			throw e;
-		}
 	}
 }

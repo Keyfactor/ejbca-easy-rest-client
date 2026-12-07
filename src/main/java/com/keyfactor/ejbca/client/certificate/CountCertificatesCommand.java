@@ -12,17 +12,6 @@
  *************************************************************************/
 package com.keyfactor.ejbca.client.certificate;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.UnrecoverableKeyException;
-
-import org.apache.commons.io.IOUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
 import org.apache.log4j.Logger;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -30,11 +19,10 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.keyfactor.ejbca.client.JsonUtil;
-
-import com.keyfactor.ejbca.client.ca.management.ActivateCaCommand;
+import com.keyfactor.ejbca.client.RestCallException;
+import com.keyfactor.ejbca.client.RestResponse;
 
 /**
  * Connects to the /v2/certificate/count endpoint
@@ -42,9 +30,9 @@ import com.keyfactor.ejbca.client.ca.management.ActivateCaCommand;
 
 public class CountCertificatesCommand extends CertificateCommandBase {
 
-	private static final String COMMAND_URL = "/ejbca/ejbca-rest-api/v2/certificate/count";
+	private static final String COMMAND_PATH = V2_PATH + "/count";
 
-	private static final Logger log = Logger.getLogger(ActivateCaCommand.class);
+	private static final Logger log = Logger.getLogger(CountCertificatesCommand.class);
 	
 	private static final String ACTIVE_ARG = "--onlyActive";
 
@@ -55,34 +43,28 @@ public class CountCertificatesCommand extends CertificateCommandBase {
 
 	@Override
 	protected CommandResult execute(ParameterContainer parameters) {
-		boolean onlyActive = parameters.containsKey(ACTIVE_ARG);
-		final String restUrl = "https://" + getHostname() + COMMAND_URL + (onlyActive ? "?isActive=true" : "?isActive=false");
-		final HttpGet request = new HttpGet(restUrl);
-		try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
-			final InputStream entityContent = response.getEntity().getContent();
-			String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
-			switch (response.getStatusLine().getStatusCode()) {
-			case 404:
-				log.error("Return code was: 404: " + responseString);
-				break;
-			case 200:
-			case 201:
-				final JsonObject jsonObject = JsonUtil.parseObject(responseString);
-				final Long count = JsonUtil.getLong(jsonObject, "count");
-				log.info("Current database contains " + count + (onlyActive ? " active" : "") + " certificates.");
-				break;
-			default:
-				log.error("Return code was: " + response.getStatusLine().getStatusCode() + ": " + responseString);
-				break;
-			}
-		} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-				| KeyStoreException | JsonParseException e) {
-			log.error("Could not perform request: " + e.getMessage());
+		final boolean onlyActive = parameters.containsKey(ACTIVE_ARG);
+		final RestResponse response;
+		try {
+			response = get(COMMAND_PATH + "?isActive=" + onlyActive);
+		} catch (RestCallException e) {
+			log.error(e.getMessage());
 			return CommandResult.FUNCTIONAL_FAILURE;
-		} catch (IOException e) {
-			throw new IllegalStateException("Unknown IOException was caught.", e);
 		}
-		
+		if (!response.isSuccess()) {
+			return reportFailure(response);
+		}
+		try {
+			final Long count = JsonUtil.getLong(response.getBodyAsJsonObject(), "count");
+			if (count == null) {
+				log.error("The response from EJBCA does not contain a count.");
+				return CommandResult.FUNCTIONAL_FAILURE;
+			}
+			log.info("Current database contains " + count + (onlyActive ? " active" : "") + " certificates.");
+		} catch (JsonParseException | IllegalStateException | UnsupportedOperationException | NumberFormatException e) {
+			log.error("Could not read the response from EJBCA: " + e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
+		}
 		return CommandResult.SUCCESS;
 	}
 

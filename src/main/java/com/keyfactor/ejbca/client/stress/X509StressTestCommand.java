@@ -18,9 +18,7 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.StringWriter;
-import java.nio.charset.StandardCharsets;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyManagementException;
 import java.security.KeyPair;
@@ -47,6 +45,8 @@ import javax.net.ssl.SSLContext;
 
 import com.keyfactor.ejbca.client.ErceRestCommandBase;
 import com.keyfactor.ejbca.client.JsonUtil;
+import com.keyfactor.ejbca.client.RestCallException;
+import com.keyfactor.ejbca.client.RestResponse;
 import com.keyfactor.util.Base64;
 import com.keyfactor.util.CertTools;
 import com.keyfactor.util.certificate.DnComponents;
@@ -54,11 +54,10 @@ import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
 import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
 import com.keyfactor.util.keys.KeyTools;
 
-import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpPut;
+import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1EncodableVector;
@@ -574,72 +573,66 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 						totalIssuanceAttempts++;
 					}
 
+					request.setEntity(new StringEntity(payload, ContentType.APPLICATION_JSON));
+					// connect to EJBCA and send the CSR and get an issued certificate back
 					try {
-						request.setEntity(new StringEntity(payload));
-						// connect to EJBCA and send the CSR and get an issued certificate back
-						try (CloseableHttpResponse response = performRESTAPIRequest(sslContext, request)) {
-							final InputStream entityContent = response.getEntity().getContent();
-							String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
-							switch (response.getStatusLine().getStatusCode()) {
-							case 404:
-								String msg404 =  "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - Return code was: 404: " + responseString;
-								getLogger().error(msg404);
-								issuanceFailures.add(msg404);
-								synchronized (X509StressTestCommand.this) {
-									totalFailedIssuances++;
-								}
-								break;
-							case 200:
-							case 201:
-								// Certificate issued successfully
-								try {
-									final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
-									final String base64cert = JsonUtil.getString(actualJsonObject, "certificate");
-									byte[] certBytes = Base64.decode(base64cert.getBytes());
-									X509Certificate certificate = CertTools.getCertfromByteArray(certBytes, X509Certificate.class);
-
-									// Track issued certificate
-									String serialNumber = CertTools.getSerialNumberAsString(certificate);
-									String issuerDn = CertTools.getIssuerDN(certificate);
-									issuedCertificates.add(new CertificateInfo(serialNumber, issuerDn));
-
-									// Increment successful issuance counter
-									synchronized (X509StressTestCommand.this) {
-										totalSuccessfulIssuances++;
-									}
-
-									// Revoke if requested
-									if (revokeAfterIssuance) {
-										revokeCertificate(certificate, issuerDn, serialNumber, backdateRevocation, row, i, cnInfo, revocationFailures);
-									}
-								} catch (JsonParseException | CertificateParsingException e) {
-									String msgParseError = "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - Failed to parse certificate: " + e.getMessage();
-									getLogger().error(msgParseError);
-									issuanceFailures.add(msgParseError);
-									synchronized (X509StressTestCommand.this) {
-										totalFailedIssuances++;
-									}
-								}
-								break;
-							default:
-								String msgOthers = "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - Return code was: " + response.getStatusLine().getStatusCode() + ": "
-										+ responseString;
-								getLogger().error(msgOthers);
-								issuanceFailures.add(msgOthers);
-								synchronized (X509StressTestCommand.this) {
-									totalFailedIssuances++;
-								}
-								break;
-							}
-						} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException
-								| KeyStoreException e) {
-							getLogger().error("Could not perform request: " + e.getMessage());
+						final RestResponse response = send(sslContext, request);
+						String responseString = response.getBody();
+						switch (response.getStatusCode()) {
+						case 404:
+							String msg404 =  "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - Return code was: 404: " + responseString;
+							getLogger().error(msg404);
+							issuanceFailures.add(msg404);
 							synchronized (X509StressTestCommand.this) {
 								totalFailedIssuances++;
 							}
+							break;
+						case 200:
+						case 201:
+							// Certificate issued successfully
+							try {
+								final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
+								final String base64cert = JsonUtil.getString(actualJsonObject, "certificate");
+								byte[] certBytes = Base64.decode(base64cert.getBytes());
+								X509Certificate certificate = CertTools.getCertfromByteArray(certBytes, X509Certificate.class);
+
+								// Track issued certificate
+								String serialNumber = CertTools.getSerialNumberAsString(certificate);
+								String issuerDn = CertTools.getIssuerDN(certificate);
+								issuedCertificates.add(new CertificateInfo(serialNumber, issuerDn));
+
+								// Increment successful issuance counter
+								synchronized (X509StressTestCommand.this) {
+									totalSuccessfulIssuances++;
+								}
+
+								// Revoke if requested
+								if (revokeAfterIssuance) {
+									revokeCertificate(sslContext, certificate, issuerDn, serialNumber, backdateRevocation, row, i, cnInfo, revocationFailures);
+								}
+							} catch (JsonParseException | CertificateParsingException e) {
+								String msgParseError = "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - Failed to parse certificate: " + e.getMessage();
+								getLogger().error(msgParseError);
+								issuanceFailures.add(msgParseError);
+								synchronized (X509StressTestCommand.this) {
+									totalFailedIssuances++;
+								}
+							}
+							break;
+						default:
+							String msgOthers = "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - Return code was: " + response.getStatusCode() + ": "
+									+ responseString;
+							getLogger().error(msgOthers);
+							issuanceFailures.add(msgOthers);
+							synchronized (X509StressTestCommand.this) {
+								totalFailedIssuances++;
+							}
+							break;
 						}
-					} catch (IOException e) {
-						getLogger().error("Could not perform request: " + e.getMessage());
+					} catch (RestCallException e) {
+						String msgRequestError = "Thread ID: " + row + ", Iteration: " + i + cnInfo + " - " + e.getMessage();
+						getLogger().error(msgRequestError);
+						issuanceFailures.add(msgRequestError);
 						synchronized (X509StressTestCommand.this) {
 							totalFailedIssuances++;
 						}
@@ -736,6 +729,15 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			}
 		}
 
+		// Some failures are expected in a stress test, but a run where nothing worked has failed
+		if (totalSuccessfulIssuances == 0) {
+			log.error("No certificate was issued.");
+			return CommandResult.FUNCTIONAL_FAILURE;
+		}
+		if (revokeAfterIssuance && totalSuccessfulRevocations == 0) {
+			log.error("No certificate was revoked.");
+			return CommandResult.FUNCTIONAL_FAILURE;
+		}
 		return CommandResult.SUCCESS;
 	}
 
@@ -1082,7 +1084,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		return "";
 	}
 
-	private void revokeCertificate(X509Certificate certificate, String issuerDn, String serialNumber, boolean backdateRevocation, int threadId, int iteration, String cnInfo, List<String> failures) {
+	private void revokeCertificate(SSLContext sslContext, X509Certificate certificate, String issuerDn, String serialNumber, boolean backdateRevocation, int threadId, int iteration, String cnInfo, List<String> failures) {
 		try {
 			issuerDn = encodePathSegment(issuerDn);
 
@@ -1112,28 +1114,26 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			final String payload = new JsonObject().toString();
 
 			final HttpPut revokeRequest = new HttpPut(revokeUrl);
-			revokeRequest.setEntity(new StringEntity(payload));
+			revokeRequest.setEntity(new StringEntity(payload, ContentType.APPLICATION_JSON));
 
-			try (CloseableHttpResponse revokeResponse = performRESTAPIRequest(getSslContext(), revokeRequest)) {
-				final InputStream entityContent = revokeResponse.getEntity().getContent();
-				String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
-				int statusCode = revokeResponse.getStatusLine().getStatusCode();
+			final RestResponse revokeResponse = send(sslContext, revokeRequest);
+			String responseString = revokeResponse.getBody();
+			int statusCode = revokeResponse.getStatusCode();
 
-				if (statusCode != 200 && statusCode != 201) {
-					String msgRevokeFailed = "Thread ID: " + threadId + ", Iteration: " + iteration + cnInfo
-							+ " - Revocation failed with code " + statusCode + ": " + responseString;
-					getLogger().error(msgRevokeFailed);
-					failures.add(msgRevokeFailed);
-					synchronized (X509StressTestCommand.this) {
-						totalFailedRevocations++;
-					}
-				} else {
-					synchronized (X509StressTestCommand.this) {
-						totalSuccessfulRevocations++;
-					}
+			if (statusCode != 200 && statusCode != 201) {
+				String msgRevokeFailed = "Thread ID: " + threadId + ", Iteration: " + iteration + cnInfo
+						+ " - Revocation failed with code " + statusCode + ": " + responseString;
+				getLogger().error(msgRevokeFailed);
+				failures.add(msgRevokeFailed);
+				synchronized (X509StressTestCommand.this) {
+					totalFailedRevocations++;
+				}
+			} else {
+				synchronized (X509StressTestCommand.this) {
+					totalSuccessfulRevocations++;
 				}
 			}
-		} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException | KeyStoreException | IOException e) {
+		} catch (RestCallException e) {
 			String msgRevokeError = "Thread ID: " + threadId + ", Iteration: " + iteration + cnInfo
 					+ " - Revocation request failed: " + e.getMessage();
 			getLogger().error(msgRevokeError);
@@ -1469,26 +1469,24 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 						final String payload = new JsonObject().toString();
 
 						final HttpPut request = new HttpPut(restUrl);
-						request.setEntity(new StringEntity(payload));
+						request.setEntity(new StringEntity(payload, ContentType.APPLICATION_JSON));
 
-						try (CloseableHttpResponse response = performRESTAPIRequest(sslContext, request)) {
-							final InputStream entityContent = response.getEntity().getContent();
-							String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
+						final RestResponse response = send(sslContext, request);
+						String responseString = response.getBody();
 
-							int statusCode = response.getStatusLine().getStatusCode();
-							if (statusCode != 200 && statusCode != 201) {
-								String errorMsg = "Thread ID: " + threadId + ", Index: " + i +
-									", SN=" + cert.serialNumber + " - Revocation failed with code " +
-									statusCode + ": " + responseString;
-								revocationFailures.add(errorMsg);
-								log.error(errorMsg);
-								synchronized (X509StressTestCommand.this) {
-									totalFailedRevocations++;
-								}
-							} else {
-								synchronized (X509StressTestCommand.this) {
-									totalSuccessfulRevocations++;
-								}
+						int statusCode = response.getStatusCode();
+						if (statusCode != 200 && statusCode != 201) {
+							String errorMsg = "Thread ID: " + threadId + ", Index: " + i +
+								", SN=" + cert.serialNumber + " - Revocation failed with code " +
+								statusCode + ": " + responseString;
+							revocationFailures.add(errorMsg);
+							log.error(errorMsg);
+							synchronized (X509StressTestCommand.this) {
+								totalFailedRevocations++;
+							}
+						} else {
+							synchronized (X509StressTestCommand.this) {
+								totalSuccessfulRevocations++;
 							}
 						}
 					} catch (Exception e) {
@@ -1573,6 +1571,11 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			}
 		}
 
+		// Some failures are expected in a stress test, but a run where nothing worked has failed
+		if (totalSuccessfulRevocations == 0) {
+			log.error("No certificate was revoked.");
+			return CommandResult.FUNCTIONAL_FAILURE;
+		}
 		return CommandResult.SUCCESS;
 	}
 

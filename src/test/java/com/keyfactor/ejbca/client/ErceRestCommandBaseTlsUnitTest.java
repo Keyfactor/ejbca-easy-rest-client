@@ -39,7 +39,6 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 
-import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -253,12 +252,14 @@ public class ErceRestCommandBaseTlsUnitTest {
 
         @Override
         protected CommandResult execute(final ParameterContainer parameters) {
-            try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(),
-                    new HttpGet("https://" + getHostname() + "/"))) {
-                return response.getStatusLine().getStatusCode() == 200 ? CommandResult.SUCCESS
-                        : CommandResult.FUNCTIONAL_FAILURE;
-            } catch (SSLException e) {
-                return CommandResult.FUNCTIONAL_FAILURE;
+            try {
+                final RestResponse response = send(getSslContext(), new HttpGet("https://" + getHostname() + "/"));
+                return response.getStatusCode() == 200 ? CommandResult.SUCCESS : CommandResult.FUNCTIONAL_FAILURE;
+            } catch (RestCallException e) {
+                if (e.getCause() instanceof SSLException) {
+                    return CommandResult.FUNCTIONAL_FAILURE;
+                }
+                throw new IllegalStateException(e);
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }

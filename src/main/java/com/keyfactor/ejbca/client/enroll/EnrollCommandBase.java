@@ -17,26 +17,16 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.StringWriter;
 import java.util.List;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPublicKey;
 
-import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.entity.StringEntity;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.DERSequence;
@@ -63,6 +53,8 @@ import com.google.gson.JsonParseException;
 import com.keyfactor.ejbca.client.ErceCommandBase;
 import com.keyfactor.ejbca.client.ErceRestCommandBase;
 import com.keyfactor.ejbca.client.JsonUtil;
+import com.keyfactor.ejbca.client.RestCallException;
+import com.keyfactor.ejbca.client.RestResponse;
 import com.keyfactor.util.Base64;
 import com.keyfactor.util.CertTools;
 import com.keyfactor.util.certificate.DnComponents;
@@ -75,7 +67,7 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 	
 	private static final String MAINCOMMAND = "enroll";
 
-	protected static final String COMMAND_URL = "/ejbca/ejbca-rest-api/v1/certificate/pkcs10enroll";
+	private static final String COMMAND_PATH = "/v1/certificate/pkcs10enroll";
 
 	
 	protected  static final String DESTINATION_ARG = "--destination";
@@ -93,6 +85,7 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 	private X509Certificate certificate;
 	private String username;
 	private String password;
+	private boolean approvalPending;
 	
 	{
 		registerDefaultParameters();
@@ -173,74 +166,73 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 			destination = new File(System.getProperty("user.dir"));
 		}
 
+		final X500Name userDn;
 		try {
-
-			X500Name userDn = new X500Name(subjectDn);
-
+			userDn = new X500Name(subjectDn);
+		} catch (IllegalArgumentException e) {
+			getLogger().error(SDN_ARG + " '" + subjectDn + "' is not a valid DN: " + e.getMessage());
+			return CommandResult.CLI_FAILURE;
+		}
+		final JsonObject param = new JsonObject();
+		try {
 			PKCS10CertificationRequest pkcs10 = getCsr(userDn, subjectAltName);
 
 			final StringWriter pemout = new StringWriter();
 			JcaPEMWriter pm = new JcaPEMWriter(pemout);
 			pm.writeObject(pkcs10);
 			pm.close();
-			final String p10pem = pemout.toString();
-			final JsonObject param = new JsonObject();
-			param.addProperty("certificate_request", p10pem);
-			param.addProperty("certificate_profile_name", certificateProfileName);
-			param.addProperty("end_entity_profile_name", endEntityProfileName);
-			param.addProperty("certificate_authority_name", caName);
-			param.addProperty("username", username);
-			param.addProperty("password", password);
-			param.addProperty("include_chain", "false");
-			final String payload = param.toString();
+			param.addProperty("certificate_request", pemout.toString());
+		} catch (IOException e) {
+			// For example a key file that can not be read
+			getLogger().error("Could not create the certificate request: " + e.getMessage());
+			return CommandResult.CLI_FAILURE;
+		}
+		param.addProperty("certificate_profile_name", certificateProfileName);
+		param.addProperty("end_entity_profile_name", endEntityProfileName);
+		param.addProperty("certificate_authority_name", caName);
+		param.addProperty("username", username);
+		param.addProperty("password", password);
+		param.addProperty("include_chain", "false");
 
-			final String restUrl = "https://" + getHostname() + COMMAND_URL;
-			final HttpPost request = new HttpPost(restUrl);
-			request.setEntity(new StringEntity(payload));
-			// connect to EJBCA and send the CSR and get an issued certificate back
-			try (CloseableHttpResponse response = performRESTAPIRequest(getSslContext(), request)) {
-				final InputStream entityContent = response.getEntity().getContent();
-				String responseString = IOUtils.toString(entityContent, StandardCharsets.UTF_8);
-
-				switch (response.getStatusLine().getStatusCode()) {
-				case 404:
-					getLogger().error("Return code was: 404: " + responseString);
-					break;
-				case 200:
-				case 201:
-					getLogger().info("End entity with username " + username + " has succesfully been enrolled.");
-					final JsonObject actualJsonObject = JsonUtil.parseObject(responseString);
-					final String base64cert = JsonUtil.getString(actualJsonObject, "certificate");
-					byte[] certBytes = Base64.decode(base64cert.getBytes());
-					certificate = CertTools.getCertfromByteArray(certBytes, X509Certificate.class);
-					File certificateFile = new File(destination, username + ".pem");
-					// Write the resulting cert to file
-					try {
-						FileOutputStream fos = new FileOutputStream(certificateFile);
-						fos.write(CertTools.getPemFromCertificate(certificate).getBytes());
-						fos.close();
-					} catch (IOException | CertificateEncodingException e) {
-						getLogger().error(
-								"Could not write to certificate file " + certificateFile + ". " + e.getMessage());
-						return CommandResult.FUNCTIONAL_FAILURE;
-					}
-					getLogger().info("PEM certificate written to file '" + certificateFile + "'");
-					break;
-				default:
-					getLogger().error(
-							"Return code was: " + response.getStatusLine().getStatusCode() + ": " + responseString);
-					break;
-				}
-				return CommandResult.SUCCESS;
-
-			} catch (KeyManagementException | UnrecoverableKeyException | NoSuchAlgorithmException | KeyStoreException
-					| JsonParseException | CertificateParsingException e) {
-				getLogger().error("Could not perform request: " + e.getMessage());
+		// connect to EJBCA and send the CSR and get an issued certificate back
+		final RestResponse response;
+		try {
+			response = post(COMMAND_PATH, param);
+		} catch (RestCallException e) {
+			getLogger().error(e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
+		}
+		if (isWaitingForApproval(response)) {
+			approvalPending = true;
+			return reportWaitingForApproval(response, requestId -> "When it has been approved, run 'certificate finalize "
+					+ "--requestid " + requestId + "' to get the certificate.");
+		}
+		if (!response.isSuccess()) {
+			return reportFailure(response);
+		}
+		try {
+			final String base64cert = JsonUtil.getString(response.getBodyAsJsonObject(), "certificate");
+			if (base64cert == null) {
+				getLogger().error("The response from EJBCA does not contain a certificate.");
 				return CommandResult.FUNCTIONAL_FAILURE;
 			}
-		} catch (IOException e) {
-			throw new IllegalStateException("Unknown IOException was caught.", e);
+			certificate = CertTools.getCertfromByteArray(Base64.decode(base64cert.getBytes()), X509Certificate.class);
+		} catch (JsonParseException | IllegalStateException | UnsupportedOperationException
+				| CertificateParsingException e) {
+			getLogger().error("Could not read the response from EJBCA: " + e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
 		}
+		getLogger().info("End entity with username " + username + " has succesfully been enrolled.");
+		File certificateFile = new File(destination, username + ".pem");
+		// Write the resulting cert to file
+		try (FileOutputStream fos = new FileOutputStream(certificateFile)) {
+			fos.write(CertTools.getPemFromCertificate(certificate).getBytes());
+		} catch (IOException | CertificateEncodingException e) {
+			getLogger().error("Could not write to certificate file " + certificateFile + ". " + e.getMessage());
+			return CommandResult.FUNCTIONAL_FAILURE;
+		}
+		getLogger().info("PEM certificate written to file '" + certificateFile + "'");
+		return CommandResult.SUCCESS;
 	}
 
 	@Override
@@ -255,8 +247,17 @@ public abstract class EnrollCommandBase extends ErceRestCommandBase {
 		return destination;
 	}
 
+	/** @return the issued certificate, or null if none was issued */
 	protected X509Certificate getCertificate() {
 		return certificate;
+	}
+
+	/**
+	 * @return true if EJBCA answered that the enrollment needs approval. The certificate request is then kept by
+	 *         EJBCA, and the certificate is issued for it by 'certificate finalize'.
+	 */
+	protected boolean isApprovalPending() {
+		return approvalPending;
 	}
 
 	protected String getUsername() {

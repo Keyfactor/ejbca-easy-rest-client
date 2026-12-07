@@ -14,8 +14,10 @@ package com.keyfactor.ejbca.client;
 
 import org.ejbca.ui.cli.infrastructure.command.CommandBase;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
+import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterHandler;
+import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 
 /**
  * Base class for all Erce commands. Commands that call the EJBCA REST API extend {@link ErceRestCommandBase}, which
@@ -25,7 +27,19 @@ public abstract class ErceCommandBase extends CommandBase {
 
 	@Override
 	public CommandResult execute(String... arguments) {
-		ParameterContainer parameters = parameterHandler.parseParameters(arguments);
+		final ParameterContainer parameters;
+		try {
+			parameters = parameterHandler.parseParameters(arguments);
+		} catch (NullPointerException e) {
+			// The parser prompts for passwords on System.console(), which is null when input is redirected or there
+			// is no terminal, as in a script or a CI job
+			if (System.console() != null || !hasPasswordPrompt(arguments)) {
+				throw e;
+			}
+			getLogger().error("A password prompt was requested, but there is no console to prompt on. Give the password "
+					+ "as an argument instead, for example with file:<path> to read it from a file.");
+			return CommandResult.CLI_FAILURE;
+		}
 		if(parameters == null) {
 			return CommandResult.CLI_FAILURE;
 		}
@@ -42,6 +56,17 @@ public abstract class ErceCommandBase extends CommandBase {
 			return execute(strippedParameters);
 		}
 
+	}
+
+	/** @return true if one of the arguments is an option that prompts for a password */
+	private boolean hasPasswordPrompt(final String... arguments) {
+		for (final String argument : arguments) {
+			final Parameter parameter = parameterHandler.getRegisteredParameter(argument);
+			if (parameter != null && parameter.getParameterMode() == ParameterMode.PASSWORD) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	@Override
