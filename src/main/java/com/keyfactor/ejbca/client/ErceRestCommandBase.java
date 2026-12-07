@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -508,6 +509,32 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 			return null;
 		}
 		return certificates;
+	}
+
+	/**
+	 * Reads a text file, such as a PEM encoded request or public key.
+	 *
+	 * @return the content, or null if the file can not be read or is empty (the error has been logged)
+	 */
+	protected String readTextFile(final String fileName) {
+		final String content;
+		try {
+			content = Files.readString(Path.of(fileName), StandardCharsets.UTF_8);
+		} catch (NoSuchFileException e) {
+			getLogger().error("File " + fileName + " was not found.");
+			return null;
+		} catch (IOException e) {
+			getLogger().error("File " + fileName + " can not be read: " + e.getMessage());
+			return null;
+		} catch (InvalidPathException e) {
+			getLogger().error("File " + fileName + " is not a valid path: " + e.getMessage());
+			return null;
+		}
+		if (content.isBlank()) {
+			getLogger().error("File " + fileName + " is empty.");
+			return null;
+		}
+		return content;
 	}
 
 	/**

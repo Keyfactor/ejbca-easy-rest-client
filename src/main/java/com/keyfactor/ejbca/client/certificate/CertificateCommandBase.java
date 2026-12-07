@@ -15,9 +15,6 @@ package com.keyfactor.ejbca.client.certificate;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
-import java.nio.file.Path;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateParsingException;
@@ -167,29 +164,6 @@ public abstract class CertificateCommandBase extends ErceRestCommandBase {
 	protected static String getRequestType(final ParameterContainer parameters) {
 		final String requestType = parameters.get(REQUEST_TYPE_ARG);
 		return StringUtils.isBlank(requestType) ? DEFAULT_REQUEST_TYPE : requestType;
-	}
-
-	/**
-	 * Reads a text file, such as a PEM encoded request or public key.
-	 *
-	 * @return the content, or null if the file can not be read or is empty (the error has been logged)
-	 */
-	protected String readTextFile(final String fileName) {
-		final String content;
-		try {
-			content = Files.readString(Path.of(fileName), StandardCharsets.UTF_8);
-		} catch (NoSuchFileException e) {
-			getLogger().error("File " + fileName + " was not found.");
-			return null;
-		} catch (IOException e) {
-			getLogger().error("File " + fileName + " can not be read: " + e.getMessage());
-			return null;
-		}
-		if (content.isBlank()) {
-			getLogger().error("File " + fileName + " is empty.");
-			return null;
-		}
-		return content;
 	}
 
 	/**
