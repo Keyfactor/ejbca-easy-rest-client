@@ -34,6 +34,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.google.gson.JsonObject;
+import com.keyfactor.ejbca.client.JsonUtil;
 import com.keyfactor.ejbca.client.LogCapture;
 import com.keyfactor.ejbca.client.certificate.CertificateCommandUnitTestBase;
 
@@ -234,5 +236,117 @@ public class X509StressTestUnitTest extends CertificateCommandUnitTestBase {
 					capture.getOutput());
 		}
 		assertEquals(1, server.getConnectionCount());
+	}
+
+	@Test
+	public void enrollmentSendsThePreparedJsonPayload() {
+		assertEquals(CommandResult.SUCCESS, runStress(1, 1));
+		assertEquals("POST", server.getLastMethod());
+		assertEquals("/ejbca/ejbca-rest-api/v1/certificate/pkcs10enroll", server.getLastRawPath());
+		assertTrue(server.getLastContentType().startsWith("application/json"), server.getLastContentType());
+		final JsonObject payload = JsonUtil.parseObject(server.getLastBody());
+		assertEquals("ServerCA", JsonUtil.getString(payload, "certificate_authority_name"));
+		assertTrue(JsonUtil.getString(payload, "certificate_request").startsWith("-----BEGIN CERTIFICATE REQUEST-----"));
+	}
+
+	@Test
+	public void revocationAfterIssuanceSendsTheRevocationRequest() {
+		assertEquals(CommandResult.SUCCESS, runStress(1, 1, "--revoke"));
+		assertEquals("PUT", server.getLastMethod());
+		assertTrue(server.getLastRawPath().startsWith("/ejbca/ejbca-rest-api/v1/certificate/" + ENCODED_ISSUER_DN + "/"),
+				server.getLastRawPath());
+		assertTrue(server.getLastRawPath().endsWith("/revoke"), server.getLastRawPath());
+		assertEquals("reason=UNSPECIFIED", server.getLastRawQuery());
+		assertEquals("{}", server.getLastBody());
+		assertTrue(server.getLastContentType().startsWith("application/json"), server.getLastContentType());
+	}
+
+	@Test
+	public void bulkRevocationUsesTheIssuerOfEachCertificate() throws Exception {
+		server.respondWith(200, "{\"revoked\":true}");
+		assertEquals(CommandResult.SUCCESS, run(new X509StressTestCommand(), "--threads", "1", "--progressinterval", "0",
+				"--revokefile", writeFile("two-issuers.txt", "1A|" + ISSUER_DN + "\n2B|CN=Other CA,O=Example,C=SE\n")));
+		assertEquals("/ejbca/ejbca-rest-api/v1/certificate/CN%3DOther%20CA%2CO%3DExample%2CC%3DSE/2B/revoke",
+				server.getLastRawPath());
+		assertEquals("reason=UNSPECIFIED", server.getLastRawQuery());
+		assertEquals("{}", server.getLastBody());
+	}
+
+	@Test
+	public void requestsDuringTheWarmupAreNotCounted() throws Exception {
+		// One request at a time, 700 ms each: only the first completes during the 1 s warm-up
+		server.setResponseDelay(700);
+		final Path csv = newDirectory().resolve("results.csv");
+		try (LogCapture capture = new LogCapture(X509StressTestCommand.class)) {
+			assertEquals(CommandResult.SUCCESS, runStress(1, 4, "--warmup", "1", "--outputformat", "csv",
+					"--outputfile", csv.toString()));
+			final String output = capture.getOutput();
+			assertTrue(output.contains("Issuances during the 1 second warm-up, not counted: 1"), output);
+			assertTrue(output.contains("3 certificates were successfully issued, with 0 issuance failures."), output);
+		}
+		// The total in the results is that of the counted requests
+		final String[] results = Files.readAllLines(csv, StandardCharsets.UTF_8).get(1).split(",");
+		assertEquals("3", results[1]);
+		assertEquals("3", results[2]);
+	}
+
+	@Test
+	public void aTestThatEndsDuringTheWarmupMeasuresNothing() {
+		try (LogCapture capture = new LogCapture(X509StressTestCommand.class)) {
+			assertEquals(CommandResult.FUNCTIONAL_FAILURE, runStress(1, 1, "--warmup", "30"));
+			assertTrue(capture.getOutput().contains("The test ended during the warm-up, so nothing was measured."),
+					capture.getOutput());
+		}
+	}
+
+	@Test
+	public void rejectsANegativeWarmup() {
+		assertEquals(CommandResult.CLI_FAILURE, runStress(1, 1, "--warmup", "-1"));
+	}
+
+	@Test
+	public void preparationLogsEveryTenthOnce() {
+		try (LogCapture capture = new LogCapture(X509StressTestCommand.class)) {
+			// Fewer than 10 threads, which used to log "0 % done." only
+			assertEquals(CommandResult.SUCCESS, runStress(2, 5));
+			final String output = capture.getOutput();
+			for (int percent = 10; percent <= 100; percent += 10) {
+				final String line = percent + " % done.";
+				assertEquals(1, output.lines().filter(l -> l.endsWith(line) && !l.endsWith("0" + line)).count(),
+						line + " in " + output);
+			}
+		}
+	}
+
+	@Test
+	public void keysSavedByParallelPreparationCanBeLoaded() throws Exception {
+		final Path keys = newDirectory();
+		assertEquals(CommandResult.SUCCESS, runStress(3, 2, "--savekeys", keys.toString()));
+		try (var files = Files.list(keys)) {
+			assertEquals(6, files.count());
+		}
+		assertEquals(CommandResult.SUCCESS, runStress(3, 2, "--loadkeys", keys.toString()));
+	}
+
+	@Test
+	public void parallelPreparationKeepsEachPayloadInItsPlace() {
+		// One worker thread sends its payloads in order, so the last request is that of the last end entity
+		assertEquals(CommandResult.SUCCESS, runStress(1, 40, "--prefix", "order", "--history", "1"));
+		final JsonObject payload = JsonUtil.parseObject(server.getLastBody());
+		assertEquals("order_0_39", JsonUtil.getString(payload, "username"));
+	}
+
+	@Test
+	public void aRevocationIsCountedWithItsIssuance() {
+		// 700 ms per request: the first issuance completes in the 1 s warm-up and its revocation after it
+		server.setResponseDelay(700);
+		try (LogCapture capture = new LogCapture(X509StressTestCommand.class)) {
+			assertEquals(CommandResult.SUCCESS, runStress(1, 4, "--warmup", "1", "--revoke"));
+			final String output = capture.getOutput();
+			assertTrue(output.contains("Issuances, with their revocations, during the 1 second warm-up, not counted: 1"),
+					output);
+			assertTrue(output.contains("3 certificates were successfully issued, with 0 issuance failures."), output);
+			assertTrue(output.contains("3 certificates were successfully revoked, with 0 revocation failures."), output);
+		}
 	}
 }

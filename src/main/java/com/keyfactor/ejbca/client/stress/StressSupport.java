@@ -37,6 +37,9 @@ final class StressSupport {
 	static final String TIMEOUT_HELP = "Seconds to wait for a connection or for response data before a request "
 			+ "counts as failed. Default: 60.";
 	static final int DEFAULT_TIMEOUT_SECONDS = 60;
+	static final String WARMUP_ARG = "--warmup";
+	static final String WARMUP_HELP = "Seconds at the start of the test whose requests are sent but not counted, so that "
+			+ "JIT compilation, connection setup and caches warming up on both sides don't affect the results. Default: 0.";
 
 	private StressSupport() {
 	}
@@ -84,6 +87,23 @@ final class StressSupport {
 			builder.setConnectionReuseStrategy(NoConnectionReuseStrategy.INSTANCE);
 		}
 		return builder.build();
+	}
+
+	/**
+	 * Parses the {@value #WARMUP_ARG} value.
+	 *
+	 * @return the warm-up in seconds, 0 if none was given, or -1 if the value is not a number of 0 or more
+	 */
+	static int parseWarmup(final String value) {
+		if (value == null) {
+			return 0;
+		}
+		try {
+			final int warmup = Integer.parseInt(value);
+			return warmup >= 0 ? warmup : -1;
+		} catch (NumberFormatException e) {
+			return -1;
+		}
 	}
 
 	/**
