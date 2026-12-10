@@ -661,21 +661,26 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		} catch (GeneralSecurityException e) {
 			throw new RestCallException("Could not perform the request to " + hostname + ": " + e.getMessage(), e);
 		}
-		return send(sslContext, request);
+		try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(sslContext).build()) {
+			return send(httpClient, request);
+		} catch (IOException e) {
+			throw new RestCallException("Could not perform the request to " + hostname + ": " + e.getMessage(), e);
+		}
 	}
 
 	/**
-	 * Sends a request with a TLS context from {@link #getSslContext()} that the caller keeps, for commands that send
-	 * many requests: building the context takes time, and it is the same for every request and thread. Other commands
-	 * use {@link #get(String)}, {@link #post(String, JsonElement)} and the like.
+	 * Sends a request with an HTTP client that the caller keeps, for commands that send many requests, such as the
+	 * stress tests: the client can then reuse connections across requests and threads. The client must use a TLS
+	 * context from {@link #getSslContext()}. Other commands use {@link #get(String)},
+	 * {@link #post(String, JsonElement)} and the like.
 	 *
 	 * @param request a request with a complete URL
-	 * @return the response, whatever its status code
+	 * @return the response, whatever its status code; its body has been read, so the connection can be reused
 	 * @throws RestCallException if the request could not be made (the error has not been logged)
 	 */
-	protected RestResponse send(final SSLContext sslContext, final HttpRequestBase request) throws RestCallException {
-		try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(sslContext).build();
-				CloseableHttpResponse response = httpClient.execute(request)) {
+	protected RestResponse send(final CloseableHttpClient httpClient, final HttpRequestBase request)
+			throws RestCallException {
+		try (CloseableHttpResponse response = httpClient.execute(request)) {
 			final HttpEntity entity = response.getEntity();
 			final byte[] body = entity == null ? null : EntityUtils.toByteArray(entity);
 			return new RestResponse(response.getStatusLine().getStatusCode(), body);

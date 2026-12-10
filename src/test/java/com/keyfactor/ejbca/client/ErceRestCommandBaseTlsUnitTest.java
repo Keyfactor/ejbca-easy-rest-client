@@ -40,6 +40,8 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 
 import org.apache.http.client.methods.HttpGet;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
@@ -252,8 +254,8 @@ public class ErceRestCommandBaseTlsUnitTest {
 
         @Override
         protected CommandResult execute(final ParameterContainer parameters) {
-            try {
-                final RestResponse response = send(getSslContext(), new HttpGet("https://" + getHostname() + "/"));
+            try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(getSslContext()).build()) {
+                final RestResponse response = send(httpClient, new HttpGet("https://" + getHostname() + "/"));
                 return response.getStatusCode() == 200 ? CommandResult.SUCCESS : CommandResult.FUNCTIONAL_FAILURE;
             } catch (RestCallException e) {
                 if (e.getCause() instanceof SSLException) {

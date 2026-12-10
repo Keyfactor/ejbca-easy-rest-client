@@ -30,6 +30,7 @@ dependencies {
     api(libs.com.keyfactor.keyfactor.commons.cli)
     api(libs.com.keyfactor.x509.common.util)
     api(libs.com.google.code.gson.gson)
+    api(libs.org.hdrhistogram.hdrhistogram)
 
     testImplementation(platform(libs.org.junit.junit.bom))
     testImplementation(libs.org.junit.jupiter.junit.jupiter)
@@ -74,6 +75,6 @@ tasks.jar {
 }
 
 group = "com.keyfactor"
-version = "2.8.1"
+version = "2.9.0"
 description = "Easy REST Client for EJBCA"
 java.sourceCompatibility = JavaVersion.VERSION_17

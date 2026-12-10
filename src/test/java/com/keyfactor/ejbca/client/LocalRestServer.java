@@ -29,6 +29,10 @@ import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Date;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.KeyManagerFactory;
@@ -52,7 +56,8 @@ import com.sun.net.httpserver.HttpsServer;
  * A local HTTPS server on 127.0.0.1 that stands in for EJBCA in unit tests. It answers every request with the status
  * and body set by {@link #respondWith(int, String)} and records the last request, so a test can check what a command
  * sent. Its TLS certificate is issued by a CA that is also in the chain of {@link #getClientKeystore()}, so commands
- * connect with <code>--trust-authkeystore-chain</code>.
+ * connect with <code>--trust-authkeystore-chain</code>. Requests are handled in parallel, and the server counts how
+ * many were handled at the same time and over how many connections, for the stress test commands.
  */
 public final class LocalRestServer implements AutoCloseable {
 
@@ -72,6 +77,11 @@ public final class LocalRestServer implements AutoCloseable {
 	private volatile String lastAccept;
 	private volatile byte[] lastBodyBytes = new byte[0];
 	private final AtomicInteger requestCount = new AtomicInteger();
+	private final ExecutorService executor = Executors.newCachedThreadPool();
+	private volatile long responseDelayMillis;
+	private final AtomicInteger inFlight = new AtomicInteger();
+	private final AtomicInteger maxInFlight = new AtomicInteger();
+	private final Set<InetSocketAddress> clientAddresses = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * Starts the server.
@@ -111,11 +121,22 @@ public final class LocalRestServer implements AutoCloseable {
 		server = HttpsServer.create(new InetSocketAddress(LOOPBACK, 0), 0);
 		server.setHttpsConfigurator(new HttpsConfigurator(sslContext));
 		server.createContext("/", this::handle);
+		server.setExecutor(executor);
 		server.start();
 	}
 
 	private void handle(final HttpExchange exchange) throws IOException {
 		requestCount.incrementAndGet();
+		clientAddresses.add(exchange.getRemoteAddress());
+		maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+		try {
+			respond(exchange);
+		} finally {
+			inFlight.decrementAndGet();
+		}
+	}
+
+	private void respond(final HttpExchange exchange) throws IOException {
 		lastMethod = exchange.getRequestMethod();
 		lastRawPath = exchange.getRequestURI().getRawPath();
 		lastRawQuery = exchange.getRequestURI().getRawQuery();
@@ -123,6 +144,14 @@ public final class LocalRestServer implements AutoCloseable {
 		lastAccept = exchange.getRequestHeaders().getFirst("Accept");
 		try (InputStream in = exchange.getRequestBody()) {
 			lastBodyBytes = in.readAllBytes();
+		}
+		final long delay = responseDelayMillis;
+		if (delay > 0) {
+			try {
+				Thread.sleep(delay);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
 		}
 		final byte[] body = responseBody;
 		// A length of -1 sends no body, which a 204 requires
@@ -141,6 +170,27 @@ public final class LocalRestServer implements AutoCloseable {
 	public void respondWith(final int status, final byte[] body) {
 		responseStatus = status;
 		responseBody = body.clone();
+	}
+
+	/** Delays every following response, to keep requests in flight at the same time. */
+	public void setResponseDelay(final long millis) {
+		responseDelayMillis = millis;
+	}
+
+	/** Forgets the connections and the highest number of requests in flight counted so far. */
+	public void resetConnectionStatistics() {
+		clientAddresses.clear();
+		maxInFlight.set(0);
+	}
+
+	/** @return how many requests were handled at the same time, at most, since the last reset */
+	public int getMaxConcurrentRequests() {
+		return maxInFlight.get();
+	}
+
+	/** @return how many client connections (distinct client addresses and ports) sent requests since the last reset */
+	public int getConnectionCount() {
+		return clientAddresses.size();
 	}
 
 	/** @return the value for <code>--hostname</code> */
@@ -193,6 +243,7 @@ public final class LocalRestServer implements AutoCloseable {
 	@Override
 	public void close() {
 		server.stop(0);
+		executor.shutdownNow();
 	}
 
 	private static KeyPair generateKeyPair() throws Exception {
