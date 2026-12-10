@@ -39,11 +39,17 @@ import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -64,8 +70,8 @@ import com.keyfactor.util.keys.KeyTools;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpPut;
+import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.entity.ContentType;
-import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1EncodableVector;
@@ -109,6 +115,10 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 	private static final String REVOKE_URL_PREFIX = "/ejbca/ejbca-rest-api/v1/certificate/";
 	private static final String REVOKE_URL_SUFFIX = "/revoke";
 	private static final String REVOCATION_REASON = "UNSPECIFIED";
+	/** Preparation is split into about this many tasks per processor, so that the processors finish together. */
+	private static final int PREPARATION_TASKS_PER_PROCESSOR = 32;
+	/** The body of a revocation request. */
+	private static final byte[] EMPTY_JSON_OBJECT = "{}".getBytes(StandardCharsets.US_ASCII);
 
 	private static final String CA_ARG = "--ca";
 	private static final String CERTIFICATE_PROFILE_ARG = "--certificateprofile";
@@ -137,10 +147,19 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			Arrays.asList("1024", "1536", "2048", "3072", "4096", "6144", "8192"));
 	private static final Set<String> EC_CURVES = AlgorithmTools.getOnlyNamedEcCurvesMap().keySet();
 
-	private String[][] payloads;
+	// The enrollment requests, as the bytes sent, so that they are not encoded again for every request
+	private byte[][][] payloads;
 	private String[][] subjectDns;
 
 	// Statistics of the current run, updated by all worker threads
+	// The revocation URL up to the serial number, for each issuer DN
+	private final Map<String, String> revocationUrlPrefixes = new ConcurrentHashMap<>();
+	// Requests started before this value of System.nanoTime(), during the warm-up, are sent but not counted
+	private volatile long measureStartNanos;
+	private int warmupSeconds;
+	// What the warm-up requests are: issuances (with their revocations, if any) or revocations
+	private String warmupUnit = "Requests";
+	private final LongAdder warmupRequests = new LongAdder();
 	private final LongAdder totalSuccessfulIssuances = new LongAdder();
 	private final LongAdder totalSuccessfulRevocations = new LongAdder();
 	private FailureTracker issuanceFailures;
@@ -238,6 +257,9 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 				StandaloneMode.FORBID, ParameterMode.FLAG, StressSupport.NEW_CONNECTION_HELP));
 		registerParameter(new Parameter(StressSupport.TIMEOUT_ARG, "seconds", MandatoryMode.OPTIONAL,
 				StandaloneMode.FORBID, ParameterMode.ARGUMENT, StressSupport.TIMEOUT_HELP));
+		registerParameter(new Parameter(StressSupport.WARMUP_ARG, "seconds", MandatoryMode.OPTIONAL,
+				StandaloneMode.FORBID, ParameterMode.ARGUMENT, StressSupport.WARMUP_HELP + " The requests are real: "
+						+ "certificates issued or revoked during the warm-up stay issued or revoked."));
 
 	}
 
@@ -282,6 +304,12 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			log.error(StressSupport.TIMEOUT_ARG + " must be a positive number of seconds");
 			return CommandResult.CLI_FAILURE;
 		}
+		final int warmupSeconds = StressSupport.parseWarmup(parameters.get(StressSupport.WARMUP_ARG));
+		if (warmupSeconds < 0) {
+			log.error(StressSupport.WARMUP_ARG + " must be a number of seconds, 0 or more");
+			return CommandResult.CLI_FAILURE;
+		}
+		this.warmupSeconds = warmupSeconds;
 
 		// Check if running in bulk revocation mode
 		final String revokeFile = parameters.get(REVOKEFILE_ARG);
@@ -505,6 +533,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		final long expectedTotalCerts = (long) numberOfThreads * requestPerThread * certsPerEntity;
 
 		resetStatistics();
+		warmupUnit = revokeAfterIssuance ? "Issuances, with their revocations," : "Issuances";
 
 		SSLContext sslContext;
 		try {
@@ -518,11 +547,11 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			final long completed = getCompletedIssuances();
 			if (revokeAfterIssuance) {
 				return String.format("%d/%d certs (%d successful, %d failed), %d revoked (%d successful, %d failed)",
-						completed, expectedTotalCerts, totalSuccessfulIssuances.sum(), issuanceFailures.getTotal(),
+						completed, countedTotal(expectedTotalCerts), totalSuccessfulIssuances.sum(), issuanceFailures.getTotal(),
 						totalSuccessfulRevocations.sum() + revocationFailures.getTotal(),
 						totalSuccessfulRevocations.sum(), revocationFailures.getTotal());
 			}
-			return String.format("%d/%d certs (%d successful, %d failed)", completed, expectedTotalCerts,
+			return String.format("%d/%d certs (%d successful, %d failed)", completed, countedTotal(expectedTotalCerts),
 					totalSuccessfulIssuances.sum(), issuanceFailures.getTotal());
 		}, this::getCompletedIssuances, "certs/s");
 
@@ -534,6 +563,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		try (CloseableHttpClient httpClient = StressSupport.newHttpClient(sslContext, numberOfThreads, newConnection,
 				timeoutSeconds)) {
 			startNanos = System.nanoTime();
+			startMeasuringAfterWarmup(startNanos);
 			final List<CompletableFuture<List<CertificateInfo>>> futures = new ArrayList<>();
 			for (int threadNumber = 0; threadNumber < numberOfThreads; ++threadNumber) {
 				final int row = threadNumber;
@@ -574,12 +604,13 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		final long totalEntities = (long) numberOfThreads * requestPerThread;
 		final long successfulIssuances = totalSuccessfulIssuances.sum();
 		final long successfulRevocations = totalSuccessfulRevocations.sum();
-		final long duration = TimeUnit.NANOSECONDS.toMillis(endNanos - startNanos);
+		final long duration = measuredMillis(endNanos);
 		final double executionTime = duration / 1000.0;
 		final LatencyRecorder.Summary issuanceSummary = issuanceLatency.summarize();
 		final LatencyRecorder.Summary revocationSummary = revocationLatency.summarize();
 		log.info("");
-		log.info("Total execution time: " + executionTime + " seconds.");
+		reportWarmup(endNanos);
+		log.info("Total execution time: " + executionTime + " seconds" + (warmupSeconds > 0 ? ", after the warm-up." : "."));
 		if (executionTime > 0) {
 			log.info("Throughput: " + String.format("%.2f", successfulIssuances / executionTime)
 					+ " certificates issued per second.");
@@ -610,7 +641,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		// Write results to file if requested
 		if (outputFormat.equals("csv")) {
 			try {
-				writeIssuanceResultsToCsv(outputFile, expectedTotalCerts, successfulIssuances, issuanceFailures.getTotal(),
+				writeIssuanceResultsToCsv(outputFile, countedTotal(expectedTotalCerts), successfulIssuances, issuanceFailures.getTotal(),
 						successfulRevocations, revocationFailures.getTotal(), duration, revokeAfterIssuance,
 						issuanceSummary, revocationSummary);
 				log.info("Results saved to " + outputFile);
@@ -620,7 +651,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			}
 		} else if (outputFormat.equals("markdown")) {
 			try {
-				writeIssuanceResultsToMarkdown(outputFile, expectedTotalCerts, successfulIssuances,
+				writeIssuanceResultsToMarkdown(outputFile, countedTotal(expectedTotalCerts), successfulIssuances,
 						issuanceFailures.getTotal(), successfulRevocations, revocationFailures.getTotal(), duration,
 						revokeAfterIssuance, issuanceSummary, revocationSummary);
 				log.info("Results saved to " + outputFile);
@@ -651,20 +682,21 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			final boolean revokeAfterIssuance, final boolean backdateRevocation,
 			final List<CertificateInfo> issuedCertificates) {
 		final HttpPost request = new HttpPost(restUrl);
-		request.setEntity(new StringEntity(payloads[row][i], ContentType.APPLICATION_JSON));
+		request.setEntity(new ByteArrayEntity(payloads[row][i], ContentType.APPLICATION_JSON));
 		// connect to EJBCA and send the CSR and get an issued certificate back
 		final RestResponse response;
 		final long requestStart = System.nanoTime();
 		try {
 			response = send(httpClient, request);
 		} catch (RestCallException e) {
-			issuanceFailures.record(describeException(e), failurePrefix(row, i) + " - " + e.getMessage());
+			recordFailure(issuanceFailures, countCompletedRequest(), describeException(e), failurePrefix(row, i) + " - " + e.getMessage());
 			return;
 		}
 		final long elapsedNanos = System.nanoTime() - requestStart;
+		final boolean counted = countCompletedRequest();
 		final int statusCode = response.getStatusCode();
 		if (statusCode != 200 && statusCode != 201) {
-			issuanceFailures.record("HTTP " + statusCode, failurePrefix(row, i) + " - Return code was: " + statusCode
+			recordFailure(issuanceFailures, counted, "HTTP " + statusCode, failurePrefix(row, i) + " - Return code was: " + statusCode
 					+ ": " + response.getBody());
 			return;
 		}
@@ -684,16 +716,26 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 				issuedCertificates.add(new CertificateInfo(serialNumber, issuerDn));
 			}
 			// Only now has the certificate been issued successfully
-			issuanceLatency.recordNanos(elapsedNanos);
-			totalSuccessfulIssuances.increment();
+			if (counted) {
+				issuanceLatency.recordNanos(elapsedNanos);
+				totalSuccessfulIssuances.increment();
+			}
 
 			// Revoke if requested
 			if (revokeAfterIssuance) {
-				revokeCertificate(httpClient, certificate, issuerDn, serialNumber, backdateRevocation, row, i);
+				revokeCertificate(httpClient, certificate, issuerDn, serialNumber, backdateRevocation, row, i, counted);
 			}
 		} catch (JsonParseException | DecoderException | CertificateParsingException e) {
-			issuanceFailures.record("Unparsable certificate",
+			recordFailure(issuanceFailures, counted, "Unparsable certificate",
 					failurePrefix(row, i) + " - Failed to parse certificate: " + e.getMessage());
+		}
+	}
+
+	/** Records a failure, unless the request was sent during the warm-up. */
+	private static void recordFailure(final FailureTracker tracker, final boolean counted, final String category,
+			final String message) {
+		if (counted) {
+			tracker.record(category, message);
 		}
 	}
 
@@ -708,12 +750,51 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 				: e.getClass().getSimpleName());
 	}
 
+	/** Starts the warm-up: requests are counted from {@link #warmupSeconds} after startNanos. */
+	private void startMeasuringAfterWarmup(final long startNanos) {
+		measureStartNanos = startNanos + TimeUnit.SECONDS.toNanos(warmupSeconds);
+	}
+
+	/**
+	 * @return true if a request completed now is counted, false if it completed during the warm-up, when it is counted
+	 *         as a warm-up request
+	 */
+	private boolean countCompletedRequest() {
+		if (System.nanoTime() - measureStartNanos >= 0) {
+			return true;
+		}
+		warmupRequests.increment();
+		return false;
+	}
+
+	/** @return the number of requests of a total that are part of the results: those not completed in the warm-up */
+	private long countedTotal(final long total) {
+		return total - warmupRequests.sum();
+	}
+
+	/** @return the measured time from the end of the warm-up until endNanos, in milliseconds; 0 if the test ended during it */
+	private long measuredMillis(final long endNanos) {
+		return Math.max(0, TimeUnit.NANOSECONDS.toMillis(endNanos - measureStartNanos));
+	}
+
+	/** Logs how many requests were sent during the warm-up, if there was one, and whether the test ended during it. */
+	private void reportWarmup(final long endNanos) {
+		if (warmupSeconds > 0) {
+			log.info(warmupUnit + " during the " + warmupSeconds + " second warm-up, not counted: " + warmupRequests.sum());
+			if (endNanos - measureStartNanos < 0) {
+				log.info("The test ended during the warm-up, so nothing was measured.");
+			}
+		}
+	}
+
 	/** @return the number of issuance requests that have been answered or have failed, not those still in flight */
 	private long getCompletedIssuances() {
 		return totalSuccessfulIssuances.sum() + issuanceFailures.getTotal();
 	}
 
 	private void resetStatistics() {
+		warmupRequests.reset();
+		startMeasuringAfterWarmup(System.nanoTime());
 		totalSuccessfulIssuances.reset();
 		totalSuccessfulRevocations.reset();
 		issuanceFailures = new FailureTracker(log);
@@ -729,7 +810,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 	 * @param completed the number of completed requests, for the rate
 	 * @param unit the unit of the rate
 	 */
-	private static Thread startProgressThread(final int progressInterval, final Supplier<String> status,
+	private Thread startProgressThread(final int progressInterval, final Supplier<String> status,
 			final LongSupplier completed, final String unit) {
 		if (progressInterval <= 0) {
 			return null;
@@ -744,8 +825,15 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 					break;
 				}
 				final long currentTime = System.nanoTime();
+				final long measureStart = measureStartNanos;
+				if (currentTime - measureStart < 0) {
+					System.out.printf("Progress: warming up, %d requests completed%n", warmupRequests.sum());
+					continue;
+				}
 				final long currentCompleted = completed.getAsLong();
-				final double intervalSeconds = (currentTime - lastTime) / 1e9;
+				// The first interval after the warm-up starts when the warm-up ends
+				final long intervalStart = lastTime - measureStart < 0 ? measureStart : lastTime;
+				final double intervalSeconds = (currentTime - intervalStart) / 1e9;
 				final double rate = intervalSeconds > 0 ? (currentCompleted - lastCompleted) / intervalSeconds : 0;
 				System.out.printf("Progress: %s - %.2f %s%n", status.get(), rate, unit);
 				lastCompleted = currentCompleted;
@@ -818,104 +906,158 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 			log.info("Will save generated keys to: " + saveKeysDir);
 		}
 
-		log.info("Pre generating CSR payloads...");
-		final String password = "foo123";
-		this.payloads = new String[numberOfThreads][totalCertsPerThread];
+		final long totalPayloads = (long) numberOfThreads * totalCertsPerThread;
+		// Key generation and signing use the CPU only, so one generator per processor is enough. The end entities are
+		// split into chunks, so that all processors are used whatever the number of worker threads.
+		final int generators = Runtime.getRuntime().availableProcessors();
+		final int chunk = (int) Math.max(1, Math.min(requestPerThread,
+				(long) numberOfThreads * requestPerThread / ((long) generators * PREPARATION_TASKS_PER_PROCESSOR)));
+		log.info("Pre generating CSR payloads, using " + generators + " thread(s)...");
+		this.payloads = new byte[numberOfThreads][totalCertsPerThread][];
 		this.subjectDns = new String[numberOfThreads][totalCertsPerThread];
-		final int increment = numberOfThreads / 10;
-		int counter = 0;
-		KeyPair keyPair = null;
+		// With --singlekey, every CSR uses the key of the first one
+		final KeyPair sharedKey = singleKey
+				? obtainKeyPair(keyAlg, keySpec, saveKeysDir, loadKeysDir, 0, 0)
+				: null;
+		final AtomicLong generated = new AtomicLong();
+		final AtomicInteger loggedTenths = new AtomicInteger();
+		final ExecutorService pool = StressSupport.newWorkerPool(generators, "erce-stress-prepare");
 		try {
-			int payloadIndex;
-			for (int i = 0; i < numberOfThreads; ++i) {
-				payloadIndex = 0;
-				for (int j = 0; j < requestPerThread; ++j) {
-					final String endEntityName = prefix + "_" + i + "_" + j + (StringUtils.isEmpty(postfix) ? "" : "_" + postfix);
-					final String subjectDn;
-					final String subjectAltName;
-
-					if (customSubjectAltName != null) {
-						// Use custom SAN and apply prefix/postfix to dnsName if present
-						subjectAltName = applyPrefixPostfixToSAN(customSubjectAltName, prefix, postfix, i, j);
-
-						if (customSubjectDn != null) {
-							// Both SAN and DN provided: use custom DN with prefix/postfix
-							subjectDn = applyPrefixPostfixToCN(customSubjectDn, prefix, postfix, i, j);
-						} else {
-							// Only SAN provided: use empty subject DN
-							subjectDn = "";
-						}
-					} else {
-						// No SAN provided
-						subjectAltName = null;
-
-						if (customSubjectDn != null) {
-							// Only DN provided: use custom DN with prefix/postfix
-							subjectDn = applyPrefixPostfixToCN(customSubjectDn, prefix, postfix, i, j);
-						} else {
-							// Neither SAN nor DN provided: default behavior with CN
-							subjectDn = "CN=" + endEntityName;
-						}
-					}
-
-					// Generate certificates for this end entity (1 base + historyCount additional)
-					for (int h = 0; h < certsPerEntity; ++h) {
-						// Determine the key index for this certificate
-						final int keyIndex = payloadIndex;
-
-						if (keyPair == null || !singleKey) {
-							// Try to load key from directory if loadKeysDir is specified
-							if (!StringUtils.isBlank(loadKeysDir)) {
-								keyPair = loadKeyPair(loadKeysDir, keyAlg, keySpec, i, keyIndex);
-								if (keyPair == null) {
-									throw new IllegalStateException("Could not load key pair from " + loadKeysDir + " for thread " + i + ", index " + keyIndex);
-								}
-							} else {
-								// Generate new key
-								try {
-									keyPair = KeyTools.genKeys(keySpec, keyAlg);
-								} catch (InvalidAlgorithmParameterException e) {
-									throw new IllegalStateException("Could not generate key pairs.", e);
-								}
-
-								// Save key if saveKeysDir is specified
-								if (!StringUtils.isBlank(saveKeysDir)) {
-									saveKeyPair(keyPair, saveKeysDir, keyAlg, keySpec, i, keyIndex);
-								}
-							}
-						}
-						// Handle empty subject DN when only SAN is provided
-						final X500Name userDN = StringUtils.isBlank(subjectDn) ? new X500Name("") : DnComponents.stringToBcX500Name(subjectDn);
-						final PKCS10CertificationRequest pkcs10 = generateCertificateRequest(
-								userDN, keyPair, keyAlg, subjectAltName);
-						final StringWriter pemout = new StringWriter();
-						JcaPEMWriter pm = new JcaPEMWriter(pemout);
-						pm.writeObject(pkcs10);
-						pm.close();
-						final String p10pem = pemout.toString();
-						final JsonObject param = new JsonObject();
-						param.addProperty("certificate_request", p10pem);
-						param.addProperty("certificate_profile_name", certificateProfileName);
-						param.addProperty("end_entity_profile_name", endEntityProfileName);
-						param.addProperty("certificate_authority_name", caName);
-						param.addProperty("username", endEntityName);
-						param.addProperty("password", password);
-						param.addProperty("include_chain", "false");
-						final String payload = param.toString();
-						this.payloads[i][payloadIndex] = payload;
-						this.subjectDns[i][payloadIndex] = subjectDn;
-						payloadIndex++;
-					}
-				}
-				if (i == counter) {
-					log.info(((double) i) / ((double) numberOfThreads) * 100 + " % done.");
-					counter += increment;
+			// Completed tasks are taken as they finish, so that the first failure stops the preparation
+			final CompletionService<Void> tasks = new ExecutorCompletionService<>(pool);
+			int taskCount = 0;
+			for (int row = 0; row < numberOfThreads; ++row) {
+				for (int first = 0; first < requestPerThread; first += chunk) {
+					final int i = row;
+					final int from = first;
+					final int to = Math.min(first + chunk, requestPerThread);
+					taskCount++;
+					tasks.submit(() -> {
+						generateEntities(i, from, to, certsPerEntity, caName, certificateProfileName,
+								endEntityProfileName, sharedKey, prefix, postfix, keyAlg, keySpec, customSubjectDn,
+								customSubjectAltName, saveKeysDir, loadKeysDir, () -> {
+									// Log each tenth of the payloads once, whichever thread completes it
+									final int tenths = (int) (generated.incrementAndGet() * 10 / totalPayloads);
+									for (int logged = loggedTenths.get(); logged < tenths; logged = loggedTenths.get()) {
+										if (loggedTenths.compareAndSet(logged, logged + 1)) {
+											log.info((logged + 1) * 10 + " % done.");
+										}
+									}
+								});
+						return null;
+					});
 				}
 			}
-		} catch (IOException e) {
-			throw new IllegalStateException("Could not generate CSR bucket.", e);
+			for (int t = 0; t < taskCount; t++) {
+				tasks.take().get();
+			}
+		} catch (ExecutionException e) {
+			if (e.getCause() instanceof IllegalStateException) {
+				throw (IllegalStateException) e.getCause();
+			}
+			throw new IllegalStateException("Could not generate CSR bucket.", e.getCause());
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while generating CSRs.", e);
+		} finally {
+			pool.shutdownNow();
 		}
+	}
 
+	/**
+	 * Generates the payloads of the end entities from (inclusive) to to (exclusive) of one worker thread, calling done
+	 * after each payload.
+	 */
+	private void generateEntities(final int i, final int from, final int to, final int certsPerEntity, final String caName,
+			final String certificateProfileName, final String endEntityProfileName, final KeyPair sharedKey,
+			final String prefix, final String postfix, final String keyAlg, final String keySpec,
+			final String customSubjectDn, final String customSubjectAltName, final String saveKeysDir,
+			final String loadKeysDir, final Runnable done) throws IOException {
+		final String password = "foo123";
+		int payloadIndex = from * certsPerEntity;
+		for (int j = from; j < to; ++j) {
+			final String endEntityName = prefix + "_" + i + "_" + j + (StringUtils.isEmpty(postfix) ? "" : "_" + postfix);
+			final String subjectDn;
+			final String subjectAltName;
+
+			if (customSubjectAltName != null) {
+				// Use custom SAN and apply prefix/postfix to dnsName if present
+				subjectAltName = applyPrefixPostfixToSAN(customSubjectAltName, prefix, postfix, i, j);
+
+				if (customSubjectDn != null) {
+					// Both SAN and DN provided: use custom DN with prefix/postfix
+					subjectDn = applyPrefixPostfixToCN(customSubjectDn, prefix, postfix, i, j);
+				} else {
+					// Only SAN provided: use empty subject DN
+					subjectDn = "";
+				}
+			} else {
+				// No SAN provided
+				subjectAltName = null;
+
+				if (customSubjectDn != null) {
+					// Only DN provided: use custom DN with prefix/postfix
+					subjectDn = applyPrefixPostfixToCN(customSubjectDn, prefix, postfix, i, j);
+				} else {
+					// Neither SAN nor DN provided: default behavior with CN
+					subjectDn = "CN=" + endEntityName;
+				}
+			}
+
+			// Generate certificates for this end entity (1 base + historyCount additional)
+			for (int h = 0; h < certsPerEntity; ++h) {
+				final KeyPair keyPair = sharedKey != null ? sharedKey
+						: obtainKeyPair(keyAlg, keySpec, saveKeysDir, loadKeysDir, i, payloadIndex);
+				// Handle empty subject DN when only SAN is provided
+				final X500Name userDN = StringUtils.isBlank(subjectDn) ? new X500Name("") : DnComponents.stringToBcX500Name(subjectDn);
+				final PKCS10CertificationRequest pkcs10 = generateCertificateRequest(
+						userDN, keyPair, keyAlg, subjectAltName);
+				final StringWriter pemout = new StringWriter();
+				JcaPEMWriter pm = new JcaPEMWriter(pemout);
+				pm.writeObject(pkcs10);
+				pm.close();
+				final String p10pem = pemout.toString();
+				final JsonObject param = new JsonObject();
+				param.addProperty("certificate_request", p10pem);
+				param.addProperty("certificate_profile_name", certificateProfileName);
+				param.addProperty("end_entity_profile_name", endEntityProfileName);
+				param.addProperty("certificate_authority_name", caName);
+				param.addProperty("username", endEntityName);
+				param.addProperty("password", password);
+				param.addProperty("include_chain", "false");
+				this.payloads[i][payloadIndex] = param.toString().getBytes(StandardCharsets.UTF_8);
+				this.subjectDns[i][payloadIndex] = subjectDn;
+				payloadIndex++;
+				done.run();
+			}
+		}
+	}
+
+	/**
+	 * Loads the key pair for a payload from --loadkeys, or generates it and saves it to --savekeys if given.
+	 *
+	 * @param threadId the worker thread, which is part of the key file name
+	 * @param keyIndex the payload of that thread, which is part of the key file name
+	 */
+	private KeyPair obtainKeyPair(final String keyAlg, final String keySpec, final String saveKeysDir,
+			final String loadKeysDir, final int threadId, final int keyIndex) {
+		if (!StringUtils.isBlank(loadKeysDir)) {
+			final KeyPair keyPair = loadKeyPair(loadKeysDir, keyAlg, keySpec, threadId, keyIndex);
+			if (keyPair == null) {
+				throw new IllegalStateException("Could not load key pair from " + loadKeysDir + " for thread " + threadId + ", index " + keyIndex);
+			}
+			return keyPair;
+		}
+		final KeyPair keyPair;
+		try {
+			keyPair = KeyTools.genKeys(keySpec, keyAlg);
+		} catch (InvalidAlgorithmParameterException e) {
+			throw new IllegalStateException("Could not generate key pairs.", e);
+		}
+		if (!StringUtils.isBlank(saveKeysDir)) {
+			saveKeyPair(keyPair, saveKeysDir, keyAlg, keySpec, threadId, keyIndex);
+		}
+		return keyPair;
 	}
 
 	/**
@@ -1106,20 +1248,15 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		return "";
 	}
 
-	private void revokeCertificate(CloseableHttpClient httpClient, X509Certificate certificate, String issuerDn, String serialNumber, boolean backdateRevocation, int threadId, int iteration) {
-		issuerDn = encodePathSegment(issuerDn);
-
+	/**
+	 * Revokes a certificate just issued.
+	 *
+	 * @param counted whether the issuance was counted: the revocation is counted with it, also when the warm-up ended
+	 *            in between
+	 */
+	private void revokeCertificate(CloseableHttpClient httpClient, X509Certificate certificate, String issuerDn, String serialNumber, boolean backdateRevocation, int threadId, int iteration, boolean counted) {
 		// Build revocation URL
-		StringBuilder urlBuilder = new StringBuilder()
-				.append("https://")
-				.append(getHostname())
-				.append(REVOKE_URL_PREFIX)
-				.append(issuerDn)
-				.append("/")
-				.append(serialNumber)
-				.append(REVOKE_URL_SUFFIX)
-				.append("?reason=")
-				.append(REVOCATION_REASON);
+		StringBuilder urlBuilder = new StringBuilder(revocationUrl(issuerDn, serialNumber));
 
 		// Only add date parameter if backdating is requested
 		if (backdateRevocation) {
@@ -1130,21 +1267,23 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		}
 
 		final HttpPut revokeRequest = new HttpPut(urlBuilder.toString());
-		revokeRequest.setEntity(new StringEntity(new JsonObject().toString(), ContentType.APPLICATION_JSON));
+		revokeRequest.setEntity(new ByteArrayEntity(EMPTY_JSON_OBJECT, ContentType.APPLICATION_JSON));
 
 		final long requestStart = System.nanoTime();
 		try {
 			final RestResponse revokeResponse = send(httpClient, revokeRequest);
 			int statusCode = revokeResponse.getStatusCode();
 			if (statusCode != 200 && statusCode != 201) {
-				revocationFailures.record("HTTP " + statusCode, failurePrefix(threadId, iteration)
+				recordFailure(revocationFailures, counted, "HTTP " + statusCode, failurePrefix(threadId, iteration)
 						+ " - Revocation failed with code " + statusCode + ": " + revokeResponse.getBody());
 			} else {
-				revocationLatency.recordSince(requestStart);
-				totalSuccessfulRevocations.increment();
+				if (counted) {
+					revocationLatency.recordSince(requestStart);
+					totalSuccessfulRevocations.increment();
+				}
 			}
 		} catch (RestCallException e) {
-			revocationFailures.record(describeException(e),
+			recordFailure(revocationFailures, counted, describeException(e),
 					failurePrefix(threadId, iteration) + " - Revocation request failed: " + e.getMessage());
 		}
 	}
@@ -1420,6 +1559,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		final int workerCount = (int) Math.ceil((double) certificates.size() / certsPerThread);
 
 		resetStatistics();
+		warmupUnit = "Revocations";
 
 		SSLContext sslContext;
 		try {
@@ -1431,8 +1571,9 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 
 		final Thread progressThread = startProgressThread(progressInterval,
 				() -> String.format("%d/%d certs revoked (%d successful, %d failed)",
-						totalSuccessfulRevocations.sum() + revocationFailures.getTotal(), expectedTotalRevocations,
-						totalSuccessfulRevocations.sum(), revocationFailures.getTotal()),
+						totalSuccessfulRevocations.sum() + revocationFailures.getTotal(),
+						countedTotal(expectedTotalRevocations), totalSuccessfulRevocations.sum(),
+						revocationFailures.getTotal()),
 				() -> totalSuccessfulRevocations.sum() + revocationFailures.getTotal(), "certs/s");
 
 		log.info("\nWeapons free. Fire for effect (revocation only).");
@@ -1442,6 +1583,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		try (CloseableHttpClient httpClient = StressSupport.newHttpClient(sslContext, workerCount, newConnection,
 				timeoutSeconds)) {
 			startNanos = System.nanoTime();
+			startMeasuringAfterWarmup(startNanos);
 			List<CompletableFuture<Void>> futures = new ArrayList<>();
 			for (int threadNumber = 0; threadNumber < workerCount; threadNumber++) {
 				final int startIdx = threadNumber * certsPerThread;
@@ -1477,14 +1619,16 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		revocationFailures.report("Revocation failures by kind", log::info);
 
 		// Print statistics
-		long totalCerts = certificates.size();
+		// The certificates revoked during the warm-up are not part of the results
+		long totalCerts = countedTotal(certificates.size());
 		long successfulRevocations = totalSuccessfulRevocations.sum();
-		long duration = TimeUnit.NANOSECONDS.toMillis(endNanos - startNanos);
+		long duration = measuredMillis(endNanos);
 		double executionTime = duration / 1000.0;
 		final LatencyRecorder.Summary revocationSummary = revocationLatency.summarize();
 
 		log.info("");
-		log.info("Total execution time: " + executionTime + " seconds.");
+		reportWarmup(endNanos);
+		log.info("Total execution time: " + executionTime + " seconds" + (warmupSeconds > 0 ? ", after the warm-up." : "."));
 		if (executionTime > 0) {
 			log.info("Throughput: " + String.format("%.2f", successfulRevocations / executionTime)
 					+ " certificates revoked per second.");
@@ -1525,18 +1669,24 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		return CommandResult.SUCCESS;
 	}
 
+	/**
+	 * @return the revocation URL for a certificate, without the revocation date. The part up to the serial number is
+	 *         built once per issuer DN.
+	 */
+	private String revocationUrl(final String issuerDn, final String serialNumber) {
+		String prefix = revocationUrlPrefixes.get(issuerDn);
+		if (prefix == null) {
+			prefix = revocationUrlPrefixes.computeIfAbsent(issuerDn,
+					dn -> "https://" + getHostname() + REVOKE_URL_PREFIX + encodePathSegment(dn) + "/");
+		}
+		return prefix + serialNumber + REVOKE_URL_SUFFIX + "?reason=" + REVOCATION_REASON;
+	}
+
 	/** Revokes one certificate listed in a --revokefile. */
 	private void revokeFromFile(final CloseableHttpClient httpClient, final CertificateInfo cert,
 			final boolean backdateRevocation, final int threadId, final int i) {
-		String issuerDnEscaped = encodePathSegment(cert.issuerDn);
-
 		// Build revocation URL
-		StringBuilder urlBuilder = new StringBuilder()
-			.append("https://").append(getHostname())
-			.append("/ejbca/ejbca-rest-api/v1/certificate/")
-			.append(issuerDnEscaped).append("/")
-			.append(cert.serialNumber).append("/revoke")
-			.append("?reason=UNSPECIFIED");
+		StringBuilder urlBuilder = new StringBuilder(revocationUrl(cert.issuerDn, cert.serialNumber));
 
 		// Add date parameter only if backdating is requested
 		if (backdateRevocation) {
@@ -1548,21 +1698,24 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		}
 
 		final HttpPut request = new HttpPut(urlBuilder.toString());
-		request.setEntity(new StringEntity(new JsonObject().toString(), ContentType.APPLICATION_JSON));
+		request.setEntity(new ByteArrayEntity(EMPTY_JSON_OBJECT, ContentType.APPLICATION_JSON));
 		final String prefix = "Thread ID: " + threadId + ", Index: " + i + ", SN=" + cert.serialNumber;
 		final long requestStart = System.nanoTime();
 		try {
 			final RestResponse response = send(httpClient, request);
+			final boolean counted = countCompletedRequest();
 			int statusCode = response.getStatusCode();
 			if (statusCode != 200 && statusCode != 201) {
-				revocationFailures.record("HTTP " + statusCode, prefix + " - Revocation failed with code " +
+				recordFailure(revocationFailures, counted, "HTTP " + statusCode, prefix + " - Revocation failed with code " +
 					statusCode + ": " + response.getBody());
 			} else {
-				revocationLatency.recordSince(requestStart);
-				totalSuccessfulRevocations.increment();
+				if (counted) {
+					revocationLatency.recordSince(requestStart);
+					totalSuccessfulRevocations.increment();
+				}
 			}
 		} catch (RestCallException e) {
-			revocationFailures.record(describeException(e),
+			recordFailure(revocationFailures, countCompletedRequest(), describeException(e),
 					prefix + " - Revocation failed with exception: " + e.getMessage());
 		}
 	}

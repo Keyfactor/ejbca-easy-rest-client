@@ -37,6 +37,7 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.cert.ocsp.OCSPReq;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
@@ -229,5 +230,53 @@ public class OcspStressTestUnitTest {
 			assertTrue(output.contains("  Untrusted responder certificate: "), output);
 			assertTrue(output.contains("was not issued by CN=Erce Test OCSP CA,O=Example,C=SE for OCSP signing"), output);
 		}
+	}
+
+	@Test
+	public void noVerifyAcceptsAResponderCertificateThatTheCaDidNotIssue() throws Exception {
+		responder.signWithResponderCertificate(false, true);
+		assertEquals(CommandResult.SUCCESS, runOcspStress(1, 100, "--noverify"));
+	}
+
+	@Test
+	public void requestsWithoutNonceArePreparedAndAnswered() {
+		try (LogCapture capture = new LogCapture(OcspStressTestCommand.class)) {
+			assertEquals(CommandResult.SUCCESS, runOcspStress(2, 20, "--ocspnoncelen", "0"));
+			final String output = capture.getOutput();
+			assertTrue(output.contains("each is built once per serial number"), output);
+			assertTrue(output.contains("Failed requests: 0"), output);
+		}
+	}
+
+	@Test
+	public void savedRequestsAreTheRequestsSent() throws Exception {
+		final Path debug = Files.createTempDirectory(tempDir, "debug");
+		assertEquals(CommandResult.SUCCESS, runOcspStress(1, 200, "--saveocsp", debug.toString()));
+		final Path saved = debug.resolve("ocsp-req-t0-r0.der");
+		final OCSPReq request = new OCSPReq(Files.readAllBytes(saved));
+		assertEquals(1, request.getRequestList().length);
+		assertTrue(Files.exists(debug.resolve("ocsp-resp-t0-r0.der")));
+	}
+
+	@Test
+	public void requestsDuringTheWarmupAreNotCounted() {
+		try (LogCapture capture = new LogCapture(OcspStressTestCommand.class)) {
+			assertEquals(CommandResult.SUCCESS, runOcspStress(1, 50, "--warmup", "1"));
+			final String output = capture.getOutput();
+			final long warmup = output.lines().filter(l -> l.contains("Requests completed during the warm-up, not counted: "))
+					.map(l -> Long.parseLong(l.substring(l.lastIndexOf(' ') + 1))).findFirst().orElse(-1L);
+			final long counted = output.lines().filter(l -> l.contains("Total requests: "))
+					.map(l -> Long.parseLong(l.substring(l.lastIndexOf(' ') + 1))).findFirst().orElse(-1L);
+			assertTrue(warmup > 5 && counted > 5, output);
+			// Each request is either a warm-up request or a counted one
+			assertEquals(responder.getRequestCount(), warmup + counted, output);
+			assertTrue(output.contains("after a warm-up of 1 second"), output);
+		}
+	}
+
+	@Test
+	public void rejectsANegativeWarmup() {
+		assertEquals(CommandResult.CLI_FAILURE, runOcspStress(1, 100, "--warmup", "-5"));
+		assertEquals(0, responder.getRequestCount());
 	}
 }

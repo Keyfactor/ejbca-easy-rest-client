@@ -27,7 +27,6 @@ import java.nio.file.Files;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
@@ -42,11 +41,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
@@ -69,27 +68,20 @@ import org.bouncycastle.asn1.oiw.OIWObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
 import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.cert.CertException;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.ocsp.BasicOCSPResp;
-import org.bouncycastle.cert.ocsp.CertificateID;
 import org.bouncycastle.cert.ocsp.OCSPException;
-import org.bouncycastle.cert.ocsp.OCSPReq;
-import org.bouncycastle.cert.ocsp.OCSPReqBuilder;
 import org.bouncycastle.cert.ocsp.OCSPResp;
 import org.bouncycastle.cert.ocsp.RevokedStatus;
 import org.bouncycastle.cert.ocsp.SingleResp;
 import org.bouncycastle.cert.ocsp.UnknownStatus;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
-import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.ContentVerifierProvider;
-import org.bouncycastle.operator.DigestCalculatorProvider;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
-import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 import org.bouncycastle.util.encoders.Base64;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -124,6 +116,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
     private static final String DURATION_ARG = "--duration";
     private static final String RANDOM_WAIT_ARG = "--randomwait";
     private static final String VERIFY_NONCE_ARG = "--verifynonce";
+    private static final String NO_VERIFY_ARG = "--noverify";
     private static final String OCSP_AUTH_STORE_ARG = "--ocspauthstore";
     private static final String OCSP_AUTH_PASSWD_ARG = "--ocspauthpasswd";
     private static final String SAVE_OCSP_ARG = "--saveocsp";
@@ -152,7 +145,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
         CERT_ID_HASH_ALGORITHMS.put("SHA3-512", new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha3_512));
     }
 
-    /** At most this many responder certificates are remembered as checked. */
+    /** At most this many responder certificates are remembered as checked, with their verifiers. */
     private static final int MAX_CHECKED_RESPONDERS = 100;
 
     /** Seconds the shutdown hook waits for workers to finish their current request. */
@@ -168,10 +161,17 @@ public class OcspStressTestCommand extends ErceCommandBase {
     private final LongAdder goodCount = new LongAdder();
     private final LongAdder revokedCount = new LongAdder();
     private final LongAdder unknownCount = new LongAdder();
+    private final LongAdder warmupRequests = new LongAdder();
+    private int warmupSeconds;
+    // Whether the requests are the same every time for a serial number, so that each is built once
+    private boolean fixedRequests;
     private FailureTracker failures;
     private LatencyRecorder latency;
     // Responder certificates already checked, and whether the CA issued them for OCSP signing
     private final Map<X509CertificateHolder, Boolean> checkedResponders = new ConcurrentHashMap<>();
+    // Verifiers for response signatures: of the CA, and of each responder certificate seen
+    private ContentVerifierProvider caVerifier;
+    private final Map<X509CertificateHolder, ContentVerifierProvider> responderVerifiers = new ConcurrentHashMap<>();
 
     {
         // Register OCSP-specific parameters
@@ -209,6 +209,9 @@ public class OcspStressTestCommand extends ErceCommandBase {
                 ParameterMode.FLAG, "Use random wait time between 0 and --waittime ms"));
         registerParameter(new Parameter(VERIFY_NONCE_ARG, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
                 ParameterMode.FLAG, "Verify that OCSP response nonce matches request nonce. Only applicable when nonce is enabled"));
+        registerParameter(new Parameter(NO_VERIFY_ARG, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
+                ParameterMode.FLAG, "Do not verify the response signature or the responder certificate. Saves client "
+                        + "CPU, so one client can send more requests, but responses from the wrong responder then count as successful"));
         registerParameter(new Parameter(OCSP_AUTH_STORE_ARG, "Keystore file", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
                 ParameterMode.ARGUMENT, "Keystore file (P12/JKS) containing private key and certificate for signing OCSP requests"));
         registerParameter(new Parameter(OCSP_AUTH_PASSWD_ARG, "Keystore password", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
@@ -223,31 +226,22 @@ public class OcspStressTestCommand extends ErceCommandBase {
                 ParameterMode.ARGUMENT, "Interval in seconds for displaying real-time progress updates. Default: 5 seconds. Set to 0 to disable progress updates."));
         registerParameter(new Parameter(StressSupport.NEW_CONNECTION_ARG, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
                 ParameterMode.FLAG, StressSupport.NEW_CONNECTION_HELP));
+        registerParameter(new Parameter(StressSupport.WARMUP_ARG, "seconds", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
+                ParameterMode.ARGUMENT, StressSupport.WARMUP_HELP + " " + DURATION_ARG + " starts after the warm-up."));
         registerParameter(new Parameter(StressSupport.TIMEOUT_ARG, "seconds", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
                 ParameterMode.ARGUMENT, StressSupport.TIMEOUT_HELP));
     }
 
-    /**
-     * Inner class to hold certificate information
-     */
+    /** A certificate whose status is requested. */
     private static class CertificateInfo {
         private final String serialNumber;
+        private final BigInteger serial;
+        // The encoded request, when it is the same every time (no nonce and no signature), built on first use
+        private volatile byte[] fixedRequest;
 
-        CertificateInfo(String serialNumber) {
+        CertificateInfo(String serialNumber, BigInteger serial) {
             this.serialNumber = serialNumber;
-        }
-    }
-
-    /**
-     * Inner class to hold OCSP request with nonce
-     */
-    private static class OcspRequestWithNonce {
-        OCSPReq request;
-        byte[] nonce;
-
-        OcspRequestWithNonce(OCSPReq request, byte[] nonce) {
-            this.request = request;
-            this.nonce = nonce;
+            this.serial = serial;
         }
     }
 
@@ -329,6 +323,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
         }
 
         final boolean verifyNonce = parameters.containsKey(VERIFY_NONCE_ARG);
+        final boolean verifySignature = !parameters.containsKey(NO_VERIFY_ARG);
 
         final long duration;
         if (parameters.get(DURATION_ARG) != null) {
@@ -409,6 +404,11 @@ public class OcspStressTestCommand extends ErceCommandBase {
             log.error(StressSupport.TIMEOUT_ARG + " must be a positive number of seconds");
             return CommandResult.CLI_FAILURE;
         }
+        final int warmupSeconds = StressSupport.parseWarmup(parameters.get(StressSupport.WARMUP_ARG));
+        if (warmupSeconds < 0) {
+            log.error(StressSupport.WARMUP_ARG + " must be a number of seconds, 0 or more");
+            return CommandResult.CLI_FAILURE;
+        }
 
         // Load certificate serial numbers
         List<CertificateInfo> certList = loadCertificateInfo(serialNumberFile);
@@ -466,16 +466,43 @@ public class OcspStressTestCommand extends ErceCommandBase {
         log.info("CertID hash algorithm: " + certIdHashName.toUpperCase(Locale.ROOT));
         log.info("Wait time: " + waitTime + " ms" + (randomWait ? " (random)" : ""));
         log.info("Duration: " + (duration == Long.MAX_VALUE ? "unlimited" : (duration / 1000) + " seconds"));
+        if (warmupSeconds > 0) {
+            log.info("Warm-up: " + seconds(warmupSeconds) + ", whose requests are not counted");
+        }
+
+        if (!verifySignature) {
+            log.info("Response signatures are not verified");
+        }
+
+        // Everything that is the same for every request is prepared now, so that workers spend little time per request
+        final List<OcspRequestFactory.Builder> builders = new ArrayList<>();
+        try {
+            final OcspRequestFactory requestFactory = new OcspRequestFactory(caCertHolder, certIdHash, nonceLength,
+                    signingKey, signingCertChain, signatureAlgorithm);
+            for (int i = 0; i < numberOfThreads; i++) {
+                builders.add(requestFactory.newBuilder());
+            }
+            fixedRequests = requestFactory.isFixed();
+            if (fixedRequests) {
+                log.info("Requests have no nonce and are not signed, so each is built once per serial number");
+            }
+            caVerifier = new JcaContentVerifierProviderBuilder().setProvider(BouncyCastleProvider.PROVIDER_NAME)
+                    .build(caCertHolder);
+        } catch (Exception e) {
+            log.error("Failed to prepare the OCSP requests: " + e.getMessage());
+            return CommandResult.CLI_FAILURE;
+        }
 
         final long durationNanos = duration == Long.MAX_VALUE ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(duration);
-        Random random = new Random();
         resetStatistics();
+        this.warmupSeconds = warmupSeconds;
 
         final ExecutorService workers = StressSupport.newWorkerPool(numberOfThreads, "erce-ocspstress");
         final CloseableHttpClient httpClient = StressSupport.newHttpClient(null, numberOfThreads, newConnection,
                 timeoutSeconds);
-        final long startNanos = System.nanoTime();
-        final Thread progressThread = startProgressThread(progressInterval);
+        // Requests are counted, and --duration runs, from the end of the warm-up
+        final long startNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(warmupSeconds);
+        final Thread progressThread = startProgressThread(progressInterval, startNanos);
 
         // On Ctrl+C, stop the workers and report what was measured until then
         Thread shutdownHook = new Thread(() -> {
@@ -496,32 +523,46 @@ public class OcspStressTestCommand extends ErceCommandBase {
         for (int threadNumber = 0; threadNumber < numberOfThreads; threadNumber++) {
             final int threadId = threadNumber;
 
+            final OcspRequestFactory.Builder builder = builders.get(threadNumber);
+
             futures.add(CompletableFuture.runAsync(() -> {
                 int requestCount = 0;
 
                 while (shouldContinue(startNanos, durationNanos)) {
                     // Randomly select a certificate
-                    CertificateInfo cert = certList.get(random.nextInt(certList.size()));
+                    CertificateInfo cert = certList.get(ThreadLocalRandom.current().nextInt(certList.size()));
 
+                    // A request completed during the warm-up is not counted
+                    boolean answered = false;
+                    boolean counted = false;
                     try {
-                        // Build OCSP request
-                        OcspRequestWithNonce requestWithNonce = buildOcspRequest(new BigInteger(cert.serialNumber, 16), caCertHolder, certIdHash,
-                                nonceLength, signingKey, signingCertChain, signatureAlgorithm);
+                        final OcspRequestFactory.Request request = fixedRequests ? fixedRequest(cert, builder)
+                                : builder.build(cert.serial);
 
                         // Save debug request if enabled
-                        saveDebugRequest(requestWithNonce.request, saveOcspDir, threadId, requestCount);
+                        saveDebugRequest(request.encoded(), saveOcspDir, threadId, requestCount);
 
                         // Send request; only the HTTP exchange is timed
-                        final OcspExchange exchange = sendOcspRequest(httpClient, requestWithNonce.request, ocspUrl, reqType);
-                        String status = parseOcspResponse(exchange, caCertHolder, requestWithNonce.nonce, verifyNonce, saveOcspDir, threadId, requestCount);
-                        latency.recordNanos(exchange.elapsedNanos());
-                        countStatus(status);
-                        totalSuccessfulRequests.increment();
+                        final OcspExchange exchange = sendOcspRequest(httpClient, request.encoded(), ocspUrl, reqType);
+                        answered = true;
+                        counted = countCompleted(startNanos);
+                        String status = parseOcspResponse(exchange, caCertHolder, request.nonce(), verifyNonce,
+                                verifySignature, saveOcspDir, threadId, requestCount);
+                        if (counted) {
+                            latency.recordNanos(exchange.elapsedNanos());
+                            countStatus(status);
+                            totalSuccessfulRequests.increment();
+                        }
                     } catch (OcspCheckException e) {
-                        failures.record(e.getCategory(), failureMessage(threadId, cert, e));
+                        if (counted) {
+                            failures.record(e.getCategory(), failureMessage(threadId, cert, e));
+                        }
                     } catch (Exception e) {
+                        if (!answered) {
+                            counted = countCompleted(startNanos);
+                        }
                         // A request cut short by stopping the test is not a failure
-                        if (!stopRequested) {
+                        if (counted && !stopRequested) {
                             failures.record((e instanceof IOException ? "Request error: " : "")
                                     + e.getClass().getSimpleName(), failureMessage(threadId, cert, e));
                         }
@@ -532,7 +573,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
                     // Wait between requests
                     if (waitTime > 0) {
                         try {
-                            int actualWait = randomWait ? random.nextInt(waitTime + 1) : waitTime;
+                            int actualWait = randomWait ? ThreadLocalRandom.current().nextInt(waitTime + 1) : waitTime;
                             Thread.sleep(actualWait);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
@@ -591,9 +632,35 @@ public class OcspStressTestCommand extends ErceCommandBase {
         goodCount.reset();
         revokedCount.reset();
         unknownCount.reset();
+        warmupRequests.reset();
         failures = new FailureTracker(log);
         latency = new LatencyRecorder();
         checkedResponders.clear();
+        responderVerifiers.clear();
+    }
+
+    /**
+     * @param measureStartNanos when the warm-up ends, as a value of {@link System#nanoTime()}
+     * @return true if a request completed now is counted, false if it completed during the warm-up, when it is
+     *         counted as a warm-up request
+     */
+    private boolean countCompleted(final long measureStartNanos) {
+        if (System.nanoTime() - measureStartNanos >= 0) {
+            return true;
+        }
+        warmupRequests.increment();
+        return false;
+    }
+
+    /** @return the request for a certificate when requests are the same every time, built on first use */
+    private static OcspRequestFactory.Request fixedRequest(final CertificateInfo cert,
+            final OcspRequestFactory.Builder builder) throws OCSPException, IOException {
+        byte[] encoded = cert.fixedRequest;
+        if (encoded == null) {
+            encoded = builder.build(cert.serial).encoded();
+            cert.fixedRequest = encoded;
+        }
+        return new OcspRequestFactory.Request(encoded, null);
     }
 
     private void countStatus(final String status) {
@@ -613,8 +680,12 @@ public class OcspStressTestCommand extends ErceCommandBase {
         return totalSuccessfulRequests.sum() + failures.getTotal();
     }
 
-    /** Starts a daemon thread that prints the progress every interval, or returns null if the interval is 0. */
-    private Thread startProgressThread(final int progressInterval) {
+    /**
+     * Starts a daemon thread that prints the progress every interval, or returns null if the interval is 0.
+     *
+     * @param measureStartNanos when the warm-up ends, as a value of {@link System#nanoTime()}
+     */
+    private Thread startProgressThread(final int progressInterval, final long measureStartNanos) {
         if (progressInterval <= 0) {
             return null;
         }
@@ -633,8 +704,14 @@ public class OcspStressTestCommand extends ErceCommandBase {
                 }
 
                 long currentTime = System.nanoTime();
+                if (currentTime - measureStartNanos < 0) {
+                    System.out.printf("Progress: warming up, %d requests completed%n", warmupRequests.sum());
+                    continue;
+                }
                 long currentCompleted = getCompletedRequests();
-                double intervalSeconds = (currentTime - lastTime) / 1e9;
+                // The first interval after the warm-up starts when the warm-up ends
+                final long intervalStart = lastTime - measureStartNanos < 0 ? measureStartNanos : lastTime;
+                double intervalSeconds = (currentTime - intervalStart) / 1e9;
                 double requestsPerSec = intervalSeconds > 0 ? (currentCompleted - lastCompleted) / intervalSeconds : 0;
 
                 System.out.printf("Progress: %d requests (%d successful, %d failed) - %.2f req/s%n",
@@ -658,6 +735,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
     /**
      * Reports the statistics and writes the results file, once: either when the test ends or from the shutdown hook.
      *
+     * @param elapsedNanos the time since the end of the warm-up; negative if the test ended during it
      * @param out where the report goes
      * @return false if the results file could not be written
      */
@@ -666,9 +744,9 @@ public class OcspStressTestCommand extends ErceCommandBase {
         if (!finished.compareAndSet(false, true)) {
             return true;
         }
-        final long durationMillis = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
+        final long durationMillis = TimeUnit.NANOSECONDS.toMillis(Math.max(0, elapsedNanos));
         final LatencyRecorder.Summary summary = latency.summarize();
-        reportStatistics(durationMillis, summary, out);
+        reportStatistics(durationMillis, elapsedNanos < 0, summary, out);
         try {
             if (outputFormat.equals("csv")) {
                 writeResultsToCsv(outputFile, durationMillis, summary);
@@ -683,6 +761,10 @@ public class OcspStressTestCommand extends ErceCommandBase {
             out.accept("Failed to write " + outputFormat + " results to file: " + e.getMessage());
             return false;
         }
+    }
+
+    private static String seconds(final int seconds) {
+        return seconds + (seconds == 1 ? " second" : " seconds");
     }
 
     /**
@@ -714,7 +796,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
                     // Try pipe-delimited format first
                     if (line.contains("|")) {
                         String[] parts = line.split("\\|", 2);
-                        certs.add(new CertificateInfo(parts[0]));
+                        certs.add(new CertificateInfo(parts[0], new BigInteger(parts[0].trim(), 16)));
                     } else {
                         // Simple serial number format
                         BigInteger serialNumber;
@@ -728,7 +810,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
                                 serialNumber = new BigInteger(line);
                             }
                         }
-                        certs.add(new CertificateInfo(serialNumber.toString(16).toUpperCase()));
+                        certs.add(new CertificateInfo(serialNumber.toString(16).toUpperCase(Locale.ROOT), serialNumber));
                     }
                 } catch (NumberFormatException e) {
                     log.warn("Skipping invalid serial number at line " + lineNumber + ": " + line);
@@ -814,68 +896,9 @@ public class OcspStressTestCommand extends ErceCommandBase {
     }
 
     /**
-     * Build OCSP request for a certificate serial number
-     * Returns OcspRequestWithNonce containing both the request and the nonce (if used)
-     * Optionally signs the request if signing credentials are provided
-     */
-    private OcspRequestWithNonce buildOcspRequest(BigInteger serialNumber, X509CertificateHolder caCert, AlgorithmIdentifier certIdHash, int nonceLength,
-            PrivateKey signingKey, X509Certificate[] signingCertChain, String signatureAlgorithm)
-            throws Exception {
-        // Create digest calculator
-        DigestCalculatorProvider digCalcProv = new JcaDigestCalculatorProviderBuilder()
-                .setProvider(BouncyCastleProvider.PROVIDER_NAME).build();
-
-        // Create certificate ID
-        CertificateID certId = new CertificateID(digCalcProv.get(certIdHash), caCert, serialNumber);
-
-        // Build request
-        OCSPReqBuilder builder = new OCSPReqBuilder();
-        builder.addRequest(certId);
-
-        // Add nonce extension
-        byte[] nonce = null;
-        if (nonceLength > 0) {
-            nonce = new byte[nonceLength];
-            new SecureRandom().nextBytes(nonce);
-            Extension ext = new Extension(OCSPObjectIdentifiers.id_pkix_ocsp_nonce, false,
-                    new DEROctetString(nonce).getEncoded());
-            builder.setRequestExtensions(new Extensions(ext));
-        }
-
-        // Sign the request if signing credentials are provided
-        OCSPReq ocspReq;
-        if (signingKey != null && signingCertChain != null && signingCertChain.length > 0) {
-            // Set requestor name from the signing certificate
-            X509CertificateHolder signingCertHolder = new X509CertificateHolder(signingCertChain[0].getEncoded());
-            builder.setRequestorName(signingCertHolder.getSubject());
-
-            // Convert certificate chain to Bouncy Castle format
-            X509CertificateHolder[] certChainHolders = new X509CertificateHolder[signingCertChain.length];
-            for (int i = 0; i < signingCertChain.length; i++) {
-                certChainHolders[i] = new X509CertificateHolder(signingCertChain[i].getEncoded());
-            }
-
-            // Create content signer
-            ContentSigner signer = new JcaContentSignerBuilder(signatureAlgorithm)
-                    .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-                    .build(signingKey);
-
-            // Build signed request
-            ocspReq = builder.build(signer, certChainHolders);
-        } else {
-            // Build unsigned request
-            ocspReq = builder.build();
-        }
-
-        return new OcspRequestWithNonce(ocspReq, nonce);
-    }
-
-    /**
      * Sends an OCSP request and reads the response.
      */
-    private OcspExchange sendOcspRequest(CloseableHttpClient httpClient, OCSPReq ocspReq, String ocspUrl, String reqType) throws IOException {
-        byte[] requestBytes = ocspReq.getEncoded();
-
+    private OcspExchange sendOcspRequest(CloseableHttpClient httpClient, byte[] requestBytes, String ocspUrl, String reqType) throws IOException {
         final HttpRequestBase request;
         switch (reqType) {
         case "POST":
@@ -917,7 +940,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
     /**
      * Parse OCSP response, verify signature, and extract certificate status
      */
-    private String parseOcspResponse(OcspExchange exchange, X509CertificateHolder caCert, byte[] requestNonce, boolean verifyNonce, String saveOcspDir, int threadId, int requestNum) throws Exception {
+    private String parseOcspResponse(OcspExchange exchange, X509CertificateHolder caCert, byte[] requestNonce, boolean verifyNonce, boolean verifySignature, String saveOcspDir, int threadId, int requestNum) throws Exception {
         int statusCode = exchange.statusCode();
 
         if (statusCode != 200) {
@@ -943,7 +966,9 @@ public class OcspStressTestCommand extends ErceCommandBase {
 
         BasicOCSPResp basicResp = (BasicOCSPResp) ocspResp.getResponseObject();
 
-        verifyOcspResponseSignature(basicResp, caCert);
+        if (verifySignature) {
+            verifyOcspResponseSignature(basicResp, caCert);
+        }
 
         // Verify nonce if requested
         if (verifyNonce && requestNonce != null) {
@@ -998,14 +1023,27 @@ public class OcspStressTestCommand extends ErceCommandBase {
             checkResponderCertificate(signer, caCert);
         }
         try {
-            final ContentVerifierProvider verifierProvider = new JcaContentVerifierProviderBuilder()
-                    .setProvider(BouncyCastleProvider.PROVIDER_NAME).build(signer);
+            final ContentVerifierProvider verifierProvider = signer == caCert ? caVerifier : getResponderVerifier(signer);
             if (!basicResp.isSignatureValid(verifierProvider)) {
                 throw new OcspCheckException("Invalid signature", "OCSP response signature verification failed");
             }
         } catch (OperatorCreationException | CertificateException | OCSPException e) {
             throw new OcspCheckException("Invalid signature", "OCSP response signature could not be verified: " + e.getMessage());
         }
+    }
+
+    /** @return a verifier for the signatures of a responder certificate, built once per certificate */
+    private ContentVerifierProvider getResponderVerifier(X509CertificateHolder responderCert)
+            throws OperatorCreationException, CertificateException {
+        ContentVerifierProvider verifier = responderVerifiers.get(responderCert);
+        if (verifier == null) {
+            verifier = new JcaContentVerifierProviderBuilder().setProvider(BouncyCastleProvider.PROVIDER_NAME)
+                    .build(responderCert);
+            if (responderVerifiers.size() < MAX_CHECKED_RESPONDERS) {
+                responderVerifiers.put(responderCert, verifier);
+            }
+        }
+        return verifier;
     }
 
     /** Checks that a responder certificate is valid now, and that the CA issued it for OCSP signing. */
@@ -1090,7 +1128,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
     /**
      * Save OCSP request to file for debugging
      */
-    private void saveDebugRequest(OCSPReq ocspReq, String saveDir, int threadId, int requestNum) {
+    private void saveDebugRequest(byte[] request, String saveDir, int threadId, int requestNum) {
         if (saveDir == null) {
             return;
         }
@@ -1098,7 +1136,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
         try {
             String filename = String.format("ocsp-req-t%d-r%d.der", threadId, requestNum);
             File debugFile = new File(saveDir, filename);
-            Files.write(debugFile.toPath(), ocspReq.getEncoded());
+            Files.write(debugFile.toPath(), request);
         } catch (Exception e) {
             // Silently ignore debug save failures
             log.debug("Failed to save OCSP request: " + e.getMessage());
@@ -1129,7 +1167,8 @@ public class OcspStressTestCommand extends ErceCommandBase {
      * @param out where each line goes: the logger, or System.out in the shutdown hook, where logging may already
      *            have stopped
      */
-    private void reportStatistics(long duration, LatencyRecorder.Summary summary, Consumer<String> out) {
+    private void reportStatistics(long duration, boolean endedDuringWarmup, LatencyRecorder.Summary summary,
+            Consumer<String> out) {
         long successfulRequests = totalSuccessfulRequests.sum();
         long totalFailures = failures.getTotal();
         long totalRequests = successfulRequests + totalFailures;
@@ -1137,7 +1176,14 @@ public class OcspStressTestCommand extends ErceCommandBase {
 
         out.accept("");
         out.accept("===== OCSP Stress Test Results =====");
-        out.accept("Total execution time: " + String.format("%.2f", executionTime) + " seconds");
+        out.accept("Total execution time: " + String.format("%.2f", executionTime) + " seconds"
+                + (warmupSeconds > 0 ? ", after a warm-up of " + seconds(warmupSeconds) : ""));
+        if (warmupSeconds > 0) {
+            out.accept("Requests completed during the warm-up, not counted: " + warmupRequests.sum());
+            if (endedDuringWarmup) {
+                out.accept("The test ended during the warm-up, so nothing was measured.");
+            }
+        }
         out.accept("Total requests: " + totalRequests);
         out.accept("Successful requests: " + successfulRequests);
         out.accept("Failed requests: " + totalFailures);
