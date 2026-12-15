@@ -498,7 +498,7 @@ public class OcspStressTestCommand extends ErceCommandBase {
         this.warmupSeconds = warmupSeconds;
 
         final ExecutorService workers = StressSupport.newWorkerPool(numberOfThreads, "erce-ocspstress");
-        final CloseableHttpClient httpClient = StressSupport.newHttpClient(null, numberOfThreads, newConnection,
+        final CloseableHttpClient httpClient = StressSupport.newHttpClient(null, null, numberOfThreads, newConnection,
                 timeoutSeconds);
         // Requests are counted, and --duration runs, from the end of the warm-up
         final long startNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(warmupSeconds);

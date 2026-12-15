@@ -560,7 +560,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		final List<CertificateInfo> allIssuedCertificates = new ArrayList<>();
 		final long startNanos;
 		final long endNanos;
-		try (CloseableHttpClient httpClient = StressSupport.newHttpClient(sslContext, numberOfThreads, newConnection,
+		try (CloseableHttpClient httpClient = StressSupport.newHttpClient(sslContext, getHostnameVerifier(), numberOfThreads, newConnection,
 				timeoutSeconds)) {
 			startNanos = System.nanoTime();
 			startMeasuringAfterWarmup(startNanos);
@@ -573,7 +573,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 					for (int i = 0; i < totalPayloadsPerThread; ++i) {
 						issue(httpClient, restUrl, row, i, revokeAfterIssuance, backdateRevocation, issuedCertificates);
 					}
-					return issuedCertificates != null ? issuedCertificates : List.<CertificateInfo>of();
+					return issuedCertificates != null ? issuedCertificates : List.of();
 				}, workers));
 			}
 			for (CompletableFuture<List<CertificateInfo>> future : futures) {
@@ -1580,7 +1580,7 @@ public class X509StressTestCommand extends ErceRestCommandBase {
 		final ExecutorService workers = StressSupport.newWorkerPool(workerCount, "erce-stress");
 		final long startNanos;
 		final long endNanos;
-		try (CloseableHttpClient httpClient = StressSupport.newHttpClient(sslContext, workerCount, newConnection,
+		try (CloseableHttpClient httpClient = StressSupport.newHttpClient(sslContext, getHostnameVerifier(), workerCount, newConnection,
 				timeoutSeconds)) {
 			startNanos = System.nanoTime();
 			startMeasuringAfterWarmup(startNanos);

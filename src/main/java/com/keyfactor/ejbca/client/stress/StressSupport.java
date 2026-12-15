@@ -16,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
 
 import org.apache.http.client.config.RequestConfig;
@@ -62,12 +63,13 @@ final class StressSupport {
 	 * Returns an HTTP client for all workers of a run, with one pooled connection per worker.
 	 *
 	 * @param sslContext the TLS context, or null for the JVM's default
+	 * @param hostnameVerifier the TLS hostname verifier, or null for HttpClient's default
 	 * @param connections the number of workers
 	 * @param newConnection true to open a new connection for every request
 	 * @param timeoutSeconds the connect and socket timeout
 	 */
-	static CloseableHttpClient newHttpClient(final SSLContext sslContext, final int connections,
-			final boolean newConnection, final int timeoutSeconds) {
+	static CloseableHttpClient newHttpClient(final SSLContext sslContext, final HostnameVerifier hostnameVerifier,
+			final int connections, final boolean newConnection, final int timeoutSeconds) {
 		final int timeoutMillis = timeoutSeconds * 1000;
 		final HttpClientBuilder builder = HttpClientBuilder.create()
 				.setMaxConnTotal(connections)
@@ -82,6 +84,9 @@ final class StressSupport {
 						.build());
 		if (sslContext != null) {
 			builder.setSSLContext(sslContext);
+		}
+		if (hostnameVerifier != null) {
+			builder.setSSLHostnameVerifier(hostnameVerifier);
 		}
 		if (newConnection) {
 			builder.setConnectionReuseStrategy(NoConnectionReuseStrategy.INSTANCE);

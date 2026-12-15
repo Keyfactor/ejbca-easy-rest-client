@@ -44,6 +44,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.function.LongFunction;
 
+import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLPeerUnverifiedException;
@@ -56,7 +57,10 @@ import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpPut;
 import org.apache.http.client.methods.HttpRequestBase;
+import org.apache.http.conn.ssl.DefaultHostnameVerifier;
+import org.apache.http.conn.ssl.NoopHostnameVerifier;
 import org.apache.http.conn.ssl.TrustAllStrategy;
+import org.apache.http.conn.util.PublicSuffixMatcherLoader;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.entity.mime.MultipartEntityBuilder;
@@ -181,7 +185,7 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 						+ TRUSTSTORE_FILE_ARG + "."));
 		registerParameter(new Parameter(INSECURE_ARG, "", MandatoryMode.OPTIONAL, StandaloneMode.FORBID,
 				ParameterMode.FLAG,
-				"INSECURE: set this flag to accept any server TLS certificate. Anyone on the network path can then "
+				"INSECURE: set this flag to accept any server TLS certificate, for any hostname. Anyone on the network path can then "
 						+ "read and change the traffic. Only for testing. Can not be combined with " + TRUSTSTORE_FILE_ARG
 						+ " or " + TRUST_AUTHENTICATION_KEYSTORE_CHAIN_ARG + "."));
 	}
@@ -661,7 +665,8 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		} catch (GeneralSecurityException e) {
 			throw new RestCallException("Could not perform the request to " + hostname + ": " + e.getMessage(), e);
 		}
-		try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(sslContext).build()) {
+		try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(sslContext)
+				.setSSLHostnameVerifier(getHostnameVerifier()).build()) {
 			return send(httpClient, request);
 		} catch (IOException e) {
 			throw new RestCallException("Could not perform the request to " + hostname + ": " + e.getMessage(), e);
@@ -671,7 +676,7 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 	/**
 	 * Sends a request with an HTTP client that the caller keeps, for commands that send many requests, such as the
 	 * stress tests: the client can then reuse connections across requests and threads. The client must use a TLS
-	 * context from {@link #getSslContext()}. Other commands use {@link #get(String)},
+	 * context from {@link #getSslContext()} and the hostname verifier from {@link #getHostnameVerifier()}. Other commands use {@link #get(String)},
 	 * {@link #post(String, JsonElement)} and the like.
 	 *
 	 * @param request a request with a complete URL
@@ -749,7 +754,7 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 						+ TRUST_AUTHENTICATION_KEYSTORE_CHAIN_ARG + ".");
 				return false;
 			}
-			getLogger().warn("WARNING: " + INSECURE_ARG + " is set. The server's TLS certificate is NOT verified, so "
+			getLogger().warn("WARNING: " + INSECURE_ARG + " is set. The server's TLS certificate and hostname are NOT verified, so "
 					+ "anyone on the network path can read and change the traffic to and from " + hostname + ".");
 			return true;
 		}
@@ -873,5 +878,17 @@ public abstract class ErceRestCommandBase extends ErceCommandBase {
 		}
 		// With no trust material loaded, the JVM's default trust store is used
 		return builder.build();
+	}
+
+	/**
+	 * Returns the verifier that checks that the server's TLS certificate is for {@link #getHostname()}. With
+	 * {@value #INSECURE_ARG} any hostname is accepted: once any certificate is trusted, checking its name protects
+	 * nothing, and skipping it allows connecting through a tunnel or by IP address.
+	 */
+	protected HostnameVerifier getHostnameVerifier() {
+		if (insecure) {
+			return NoopHostnameVerifier.INSTANCE;
+		}
+		return new DefaultHostnameVerifier(PublicSuffixMatcherLoader.getDefault());
 	}
 }

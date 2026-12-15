@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
 import com.keyfactor.ejbca.client.JsonUtil;
+import com.keyfactor.ejbca.client.LocalRestServer;
 import com.keyfactor.ejbca.client.LogCapture;
 import com.keyfactor.ejbca.client.certificate.CertificateCommandUnitTestBase;
 
@@ -114,6 +115,38 @@ public class X509StressTestUnitTest extends CertificateCommandUnitTestBase {
 			assertTrue(output.contains("Issuance latency of successful requests (ms):"), output);
 			assertTrue(output.contains("Revocation latency of successful requests (ms):"), output);
 			assertTrue(output.contains("  P99:  "), output);
+		}
+	}
+
+	/**
+	 * Runs one issuance against the local server reached as localhost, a name that is not in its TLS certificate (it
+	 * has only 127.0.0.1), as when connecting through a tunnel.
+	 */
+	private static CommandResult runStressAsLocalhost(final String tlsOption) {
+		final String port = server.getHostname().substring(server.getHostname().lastIndexOf(':') + 1);
+		return new X509StressTestCommand().execute("--authkeystore", server.getClientKeystore(), "--authkeystorepass",
+				LocalRestServer.PASSWORD, "--hostname", "localhost:" + port, tlsOption, "--ca", "ServerCA",
+				"--endentityprofile", "Server", "--certificateprofile", "Server", "--threads", "1", "--certs", "1",
+				"--progressinterval", "0");
+	}
+
+	@Test
+	public void hostnameMismatchIsRejected() {
+		final int requestsBefore = server.getRequestCount();
+		try (LogCapture capture = new LogCapture(X509StressTestCommand.class)) {
+			assertEquals(CommandResult.FUNCTIONAL_FAILURE, runStressAsLocalhost("--trust-authkeystore-chain"));
+			final String output = capture.getOutput();
+			assertTrue(output.contains("Request error: SSLPeerUnverifiedException: 1"), output);
+		}
+		assertEquals(requestsBefore, server.getRequestCount());
+	}
+
+	@Test
+	public void hostnameMismatchIsAcceptedWithInsecure() {
+		try (LogCapture capture = new LogCapture(X509StressTestCommand.class)) {
+			assertEquals(CommandResult.SUCCESS, runStressAsLocalhost("--insecure"));
+			final String output = capture.getOutput();
+			assertTrue(output.contains("1 certificates were successfully issued, with 0 issuance failures."), output);
 		}
 	}
 
