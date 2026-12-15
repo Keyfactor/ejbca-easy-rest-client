@@ -75,6 +75,6 @@ tasks.jar {
 }
 
 group = "com.keyfactor"
-version = "2.10.0"
+version = "2.10.1"
 description = "Easy REST Client for EJBCA"
 java.sourceCompatibility = JavaVersion.VERSION_17

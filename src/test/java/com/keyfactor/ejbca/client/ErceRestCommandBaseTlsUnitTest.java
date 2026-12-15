@@ -39,9 +39,6 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
@@ -198,9 +195,15 @@ public class ErceRestCommandBaseTlsUnitTest {
     }
 
     @Test
-    public void insecureStillChecksHostname() {
-        // --insecure keeps the behaviour from before the TLS options were added: only the chain is not verified
-        assertEquals(CommandResult.FUNCTIONAL_FAILURE, connect(wrongHostnameServer, clientKeystoreWithCaChain, "--insecure"));
+    public void hostnameMismatchIsRejectedWithAuthenticationKeystoreChain() {
+        assertEquals(CommandResult.FUNCTIONAL_FAILURE, connect(wrongHostnameServer, clientKeystoreWithCaChain,
+                "--trust-authkeystore-chain"));
+    }
+
+    @Test
+    public void hostnameMismatchIsAcceptedWithInsecure() {
+        // For example when connecting through a tunnel on localhost
+        assertEquals(CommandResult.SUCCESS, connect(wrongHostnameServer, clientKeystoreWithCaChain, "--insecure"));
     }
 
     @Test
@@ -254,15 +257,13 @@ public class ErceRestCommandBaseTlsUnitTest {
 
         @Override
         protected CommandResult execute(final ParameterContainer parameters) {
-            try (CloseableHttpClient httpClient = HttpClientBuilder.create().setSSLContext(getSslContext()).build()) {
-                final RestResponse response = send(httpClient, new HttpGet("https://" + getHostname() + "/"));
+            try {
+                final RestResponse response = get("/v1/test");
                 return response.getStatusCode() == 200 ? CommandResult.SUCCESS : CommandResult.FUNCTIONAL_FAILURE;
             } catch (RestCallException e) {
                 if (e.getCause() instanceof SSLException) {
                     return CommandResult.FUNCTIONAL_FAILURE;
                 }
-                throw new IllegalStateException(e);
-            } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
         }
